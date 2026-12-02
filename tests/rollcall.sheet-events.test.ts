@@ -9,13 +9,14 @@ function eventsFor(cells: Record<string, string>, today = '2026-11-15', tomorrow
     return parseSheetEvents(data, data, data, today, tomorrow).filter((e: any) => e.startDate === today);
 }
 
-test('외휴연계 (외박복귀/휴가출발) is a vacation departure, not a returnee and not a pass departure', () => {
+test('외휴연계 (외박복귀/휴가출발): on pass in the morning, on leave at night, not a pass returnee', () => {
     const ev = eventsFor({ '11.13': '외박출발', '11.14': '외박', '11.15': '외박복귀/휴가출발', '11.16': '휴가', '11.17': '휴가복귀' });
-    assert.equal(ev.length, 1);
-    assert.equal(ev[0].type, 'vacation');
-    assert.equal(ev[0].isReturnDay, false);
-    assert.equal(ev[0].isDepartDay, true);
-    assert.equal(ev[0].dateText, '11.15~11.17');
+    const vac = ev.find((e: any) => e.type === 'vacation');
+    const pass = ev.find((e: any) => e.type === 'pass');
+    assert.ok(vac && vac.isDepartDay && !vac.isReturnDay && vac.eveningAway && !vac.morningAway);
+    assert.equal(vac.dateText, '11.15~11.17');
+    assert.ok(pass && pass.morningAway && !pass.eveningAway && pass.isConsecutive && !pass.isDepartDay);
+    assert.equal(pass.dateText, '11.14~11.15');
 });
 
 test('휴외연계 (both labels) is a vacation return plus a pass departure, like the old label', () => {
@@ -38,11 +39,12 @@ test('당일 휴가 returns the same evening; with a pass departure it also depa
     assert.ok(thenPass.some((e: any) => e.type === 'pass' && e.isDepartDay));
 });
 
-test('외박 복귀일에 당일 휴가 (외박복귀/휴가출발/휴가복귀) returns that evening without a pass departure', () => {
+test('외박 복귀일에 당일 휴가 (외박복귀/휴가출발/휴가복귀) is back that evening, with no pass departure', () => {
     const ev = eventsFor({ '11.13': '외박출발', '11.14': '외박', '11.15': '외박복귀/휴가출발/휴가복귀' });
-    assert.equal(ev.length, 1);
-    assert.equal(ev[0].type, 'vacation');
-    assert.equal(ev[0].isReturnDay, true);
+    assert.ok(ev.every((e: any) => !e.eveningAway));
+    assert.ok(!ev.some((e: any) => e.type === 'pass' && e.isDepartDay));
+    const vac = ev.find((e: any) => e.type === 'vacation');
+    assert.ok(vac && vac.isReturnDay);
 });
 
 test('plain pass return still works', () => {

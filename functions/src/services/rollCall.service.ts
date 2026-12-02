@@ -2,7 +2,7 @@
 import { getAllMembers } from "../repositories/member.repository";
 import { getAllSchedules } from "../repositories/schedule.repository";
 import { getSheetData } from "../repositories/sheet.repository";
-import { parseSheetEvents, parseScheduleEvents } from "../utils/sheet.util";
+import { parseSheetEvents, parseScheduleEvents, rollCallLists } from "../utils/sheet.util";
 import { getMemberDisplayName, compareMembersByHobong } from "../utils/rank.util";
 
 export async function processRollCallData(dateStr: string, options: { excludeHoldover?: boolean } = {}) {
@@ -38,33 +38,15 @@ export async function processRollCallData(dateStr: string, options: { excludeHol
     const todayDuties = schedules.filter((e) => e.type === "duty" && e.startDate === todayStr);
     const tomorrowDuties = schedules.filter((e) => e.type === "duty" && e.startDate === tomorrowStr);
 
-    const uniqueByMemo = (events: any[]) => {
-        const seen = new Set<string>();
-        return events.filter(e => {
-            if (seen.has(e.memo)) return false;
-            seen.add(e.memo);
-            return true;
-        });
+
+    // 부대원과 유급생 모두 같은 규칙 (utils/sheet.util.ts rollCallLists): 저녁점호는 그날 밤 상태, 아침점호는 다음 날 아침 상태
+    const lists = rollCallLists(allMovementEvents, todayStr, tomorrowStr);
+    const notRunner = (e: any) => {
+        const m = activeMembers.find((member) => member.name === e.memo);
+        return !!m && m.role !== "runner";
     };
-
-    // 부대원과 유급생 모두 100% 동일한 단일 점호 로직 적용
-    const todayVacations = uniqueByMemo(
-        allMovementEvents
-            .filter((e) => e.type === "vacation" && e.startDate === todayStr && !e.isReturnDay)
-            .filter((e) => {
-                const m = activeMembers.find((member) => member.name === e.memo);
-                return m && m.role !== "runner";
-            })
-    );
-
-    const todayPasses = uniqueByMemo(
-        allMovementEvents
-            .filter((e) => e.type === "pass" && e.startDate === todayStr && !e.isReturnDay)
-            .filter((e) => {
-                const m = activeMembers.find((member) => member.name === e.memo);
-                return m && m.role !== "runner";
-            })
-    );
+    const todayVacations = lists.eveningVacations.filter(notRunner);
+    const todayPasses = lists.eveningPasses.filter(notRunner);
 
     const todayDutiesFilteredForStats = todayDuties.filter((d) => {
         const m = activeMembers.find((member) => member.name === d.memo);
@@ -77,9 +59,7 @@ export async function processRollCallData(dateStr: string, options: { excludeHol
     const offCount = dutyCount + vacationCount + passCount;
     const presentCount = totalCount - offCount;
 
-    const tomorrowDeparts = allMovementEvents.filter(
-        (e) => e.startDate === tomorrowStr && e.isDepartDay && e.type === "vacation"
-    );
+    const tomorrowDeparts = lists.tomorrowVacationDeparts;
 
     const holidays = schedules.filter((s: any) => s.type === "holiday");
     const isHolidayDate = (ds: string) => {
@@ -102,17 +82,7 @@ export async function processRollCallData(dateStr: string, options: { excludeHol
     };
 
     const isOfficialPassDepartTomorrow = isOfficialPassDepartDate(tomorrowStr);
-    const todayPassMemos = new Set(todayPasses.map((p) => p.memo));
-    const tomorrowPassDeparts = isOfficialPassDepartTomorrow
-        ? []
-        : uniqueByMemo(
-            allMovementEvents.filter(
-                (e) => e.startDate === tomorrowStr && e.isDepartDay && e.type === "pass" && !todayPassMemos.has(e.memo)
-            ).filter((e) => {
-                const m = activeMembers.find((member) => member.name === e.memo);
-                return m && m.role !== "runner";
-            })
-        );
+    const tomorrowPassDeparts = isOfficialPassDepartTomorrow ? [] : lists.tomorrowPassDeparts.filter(notRunner);
 
     const compareMembers = (nameA: string, nameB: string, asOfDate: Date = baseDate) => {
         const mA = activeMembers.find((m) => m.name === nameA);
@@ -169,15 +139,11 @@ export async function processRollCallData(dateStr: string, options: { excludeHol
             tomorrowStr,
             duties: [...tomorrowDuties].sort((a, b) => compareMembers(a.memo, b.memo, tomorrow)).map((d) => getMorningDisplayName(d.memo)),
             recoveries: [...todayDuties].sort((a, b) => compareMembers(a.memo, b.memo, tomorrow)).map((d) => getMorningDisplayName(d.memo)),
-            vacations: allMovementEvents
-                .filter((e: any) => e.type === "vacation" && e.startDate === tomorrowStr && !e.isDepartDay)
+            vacations: lists.morningVacations
                 .filter((e: any) => activeMembers.find((m) => m.name === e.memo)?.role !== "runner")
                 .sort((a: any, b: any) => compareMembers(a.memo, b.memo, tomorrow))
                 .map((e: any) => getMorningDisplayName(e.memo)),
-            passes: [
-                ...allMovementEvents.filter((e: any) => e.type === "pass" && e.startDate === tomorrowStr && !e.isDepartDay),
-                ...allMovementEvents.filter((e: any) => e.type === "vacation" && e.startDate === tomorrowStr && e.isDepartDay && e.isConsecutive),
-            ]
+            passes: lists.morningPasses
                 .filter((e: any) => activeMembers.find((m) => m.name === e.memo)?.role !== "runner")
                 .sort((a: any, b: any) => compareMembers(a.memo, b.memo, tomorrow))
                 .map((e: any) => getMorningDisplayName(e.memo)),
@@ -186,16 +152,10 @@ export async function processRollCallData(dateStr: string, options: { excludeHol
                     const name = m.name;
                     const isDuty = tomorrowDuties.some((d: any) => d.memo === name);
                     const isRecovery = todayDuties.some((d: any) => d.memo === name);
-                    const isVacation = allMovementEvents.some(
-                        (e: any) => e.type === "vacation" && e.startDate === tomorrowStr && !e.isDepartDay && e.memo === name
+                    const isAway = allMovementEvents.some(
+                        (e: any) => e.startDate === tomorrowStr && e.morningAway && e.memo === name
                     );
-                    const isPass = allMovementEvents.some(
-                        (e: any) => (
-                            (e.type === "pass" && e.startDate === tomorrowStr && !e.isDepartDay) ||
-                            (e.type === "vacation" && e.startDate === tomorrowStr && e.isDepartDay && e.isConsecutive)
-                        ) && e.memo === name
-                    );
-                    return !isDuty && !isRecovery && !isVacation && !isPass;
+                    return !isDuty && !isRecovery && !isAway;
                 })
                 .sort((a, b) => compareMembers(a.name, b.name, tomorrow))
                 .map((m) => getMemberDisplayName(m, tomorrow)),

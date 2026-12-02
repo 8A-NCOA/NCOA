@@ -118,7 +118,8 @@ export async function getTodayReturneesHelper(todayStr: string) {
                 const pStart = new Date(m.startDate);
                 pStart.setDate(pStart.getDate() - 1);
                 const pDepartIso = `${pStart.getFullYear()}-${String(pStart.getMonth() + 1).padStart(2, "0")}-${String(pStart.getDate()).padStart(2, "0")}`;
-                return pDepartIso === todayStr || m.startDate === todayStr;
+                // 오늘이 출발일(첫 외박일 전날)인 외박만 연계로 본다 (내일 출발하는 외박은 연계가 아니다)
+                return pDepartIso === todayStr;
             });
             const hasPassDepartToday = hasPassDepartInEvents || hasPassDepartInMovements;
 
@@ -130,7 +131,8 @@ export async function getTodayReturneesHelper(todayStr: string) {
 
         const passReturns = Array.from(new Set(
             allEvents
-                .filter((e: any) => e.type === "pass" && e.startDate === todayStr && e.isReturnDay)
+                // 외휴연계(외박복귀/휴가출발)는 부대로 돌아오지 않고 휴가를 떠나므로 외박 복귀자가 아니다
+                .filter((e: any) => e.type === "pass" && e.startDate === todayStr && e.isReturnDay && !e.isConsecutive)
                 .map((e: any) => e.memo)
                 .filter((name: string) => !excludedNames.has(name))
         ));
@@ -797,7 +799,7 @@ export async function processTelegramMessage(body: any) {
                     .filter((name: string) => !excludedNames.has(name));
 
                 const passReturns = sheetEvents
-                    .filter((e: any) => e.type === "pass" && e.startDate === todayStr && e.isReturnDay)
+                    .filter((e: any) => e.type === "pass" && e.startDate === todayStr && e.isReturnDay && !e.isConsecutive)
                     .map((e: any) => e.memo)
                     .filter((name: string) => !excludedNames.has(name));
 
