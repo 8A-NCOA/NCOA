@@ -66,22 +66,20 @@ export function RollCallScheduleList({
             Object.entries(scheduleParticipants).some(([cat, list]) => cat !== currentCategory && list.includes(m.name)) ||
             customSchedules.some(s => s.name !== currentCategory && s.participants.includes(m.name));
 
-        const isDuty = (rollCallData?.evening?.duties || []).some((name: string) => name.startsWith(m.name)) ||
-            (rollCallData?.evening?.tomorrowDuties || []).some((name: string) => name.startsWith(m.name));
+        // 명단은 '이름 계급' 형식 — 이름이 같은지로 비교한다 (앞부분만 같으면 다른 사람일 수 있다)
+        const isSame = (name: string) => name === m.name || name.startsWith(`${m.name} `);
+        const isDuty = (rollCallData?.evening?.duties || []).some(isSame) ||
+            (rollCallData?.evening?.tomorrowDuties || []).some(isSame);
 
         const tomorrowDt = new Date(baseDate);
         tomorrowDt.setDate(tomorrowDt.getDate() + 1);
         const tomStr = `${tomorrowDt.getFullYear()}-${String(tomorrowDt.getMonth() + 1).padStart(2, '0')}-${String(tomorrowDt.getDate()).padStart(2, '0')}`;
         const sheetEvents = rollCallData?.sheetEvents || [];
-        const isSheetAway = sheetEvents.filter((e: SheetEvent) =>
-            e.startDate === tomStr && (
-                !e.isDepartDay ||
-                (e.isDepartDay && e.isConsecutive)
-            )
-        ).some((e: SheetEvent) => e.memo === m.name);
+        // 내일 아침에 부대 밖에 있는지 (칸의 첫 항목 기준)
+        const isSheetAway = sheetEvents.some((e: SheetEvent) => e.startDate === tomStr && e.morningAway && e.memo === m.name);
 
-        const isMorningVacation = (rollCallData?.morning?.vacations || []).some((name: string) => name.startsWith(m.name));
-        const isMorningPass = (rollCallData?.morning?.passes || []).some((name: string) => name.startsWith(m.name));
+        const isMorningVacation = (rollCallData?.morning?.vacations || []).some(isSame);
+        const isMorningPass = (rollCallData?.morning?.passes || []).some(isSame);
 
         const isAway = isSheetAway || isMorningVacation || isMorningPass;
 

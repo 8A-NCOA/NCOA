@@ -135,6 +135,8 @@ export function applyDutySchedulesToDataList(
             const matchedDbMember = duty.memberId
                 ? dbMembers.find((m: any) => m.id === duty.memberId)
                 : dbMembers.find((m: any) => m.name === pureName);
+            // 미군 러너는 외특(카투사 출타) 대상이 아니므로 당직이 있어도 카드에 넣지 않는다
+            if (matchedDbMember?.role === 'runner') return;
 
             // 해당 부대원이 기존 목록에 있는지 확인 (ID 우선, 없으면 순수 이름)
             let entry = (duty.memberId ? memberEntryMap.get(duty.memberId) : null) || memberEntryMap.get(pureName);
