@@ -3,6 +3,7 @@ import { History, Pencil } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { calculateRank } from '../../lib/rankUtils';
 import type { MovementRecord } from '../../types/movement/movement.type';
+import { compareMovementsByDate, fillVacationsFromSheet, findVacationBlocks } from '../../utils/movement/movement.vacation-blocks';
 import { extractPureMemberName, getPeriodMovementsForMember, applyDutySchedulesToDataList, getCoreWindow } from '../../utils/movement.utils';
 import { createMdYearResolver, timelineStartYear } from '../../utils/movement/movement.year';
 import {
@@ -133,66 +134,6 @@ export function MovementGrid({ timeline, dataList, dbMembers, baseDate, movement
 
                 if (!timeline || timeline.length === 0) return null;
 
-                // 주기(수~화). 시트 주차가 수요일에 시작하지 않아도 요일로 구한다.
-                const coreTimeline = getCoreWindow(timeline, timelineYear).coreMDs;
-                const coreIsoDates = coreTimeline.map(dateStr => {
-                    const [m, d] = dateStr.split('.').map(Number);
-                    return `${yearOf(m, d)}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-                });
-                const weekStartIso = coreIsoDates[0] || '';
-                const weekEndIso = coreIsoDates[coreIsoDates.length - 1] || '';
-
-                const timelineIsoDates = timeline.map(dateStr => {
-                    const [m, d] = dateStr.split('.').map(Number);
-                    return `${yearOf(m, d)}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-                });
-                const timelineEndIso = timelineIsoDates[timelineIsoDates.length - 1] || '';
-
-                // 휴외연계 후보인지 확인: 이 휴가의 마지막 날과 맞닿는 외박(departDate === vacEndDate)이 존재하는지
-                const checkIsVacPassCandidate = (vacEndDate: string) => {
-                    const hasPassInMovements = movements.some(m => {
-                        if (m.name !== cleanName || m.type !== 'pass') return false;
-                        const pStart = new Date(m.startDate);
-                        pStart.setDate(pStart.getDate() - 1);
-                        const pDepartIso = `${pStart.getFullYear()}-${String(pStart.getMonth() + 1).padStart(2, '0')}-${String(pStart.getDate()).padStart(2, '0')}`;
-                        return vacEndDate === pDepartIso || vacEndDate === m.startDate;
-                    });
-                    if (hasPassInMovements) return true;
-
-                    if (!vacEndDate) return false;
-                    const [, m, d] = vacEndDate.split('-').map(Number);
-                    const dStr = `${m}.${d}`;
-                    if (member.dayStatuses[dStr] === 'vacation-pass-depart') return true;
-                    if (sheetWeeks) {
-                        for (const w of sheetWeeks) {
-                            if (w.data && Array.isArray(w.data)) {
-                                const row = w.data.find((r: any) => r.name.replace(/^(병장|상병|일병|이병)\s*/, '').trim() === cleanName);
-                                if (row?.dayStatuses?.[dStr] === 'vacation-pass-depart') return true;
-                            }
-                        }
-                    }
-                    return false;
-                };
-
-                const shouldIncludeVacationInWeek = (vStart: string, vEnd: string): boolean => {
-                    if (!vStart || !vEnd) return false;
-                    const isCandidate = checkIsVacPassCandidate(vEnd);
-
-                    if (isCandidate) {
-                        if (allowVacationPassLink) {
-                            // 1. 휴외연계가 허용되면: 지금처럼 휴가를 뒤에 오는 주(외박이 있는 주)에 포함
-                            return !!(weekStartIso && weekEndIso && vStart >= weekStartIso && vStart <= weekEndIso);
-                        } else {
-                            // 2. 휴외연계가 허용되지 않으면: 휴가는 앞에 오는 주(휴가 기간이 타임라인 끝에 포함된 주)에 포함
-                            const isTailOfCurrentWeek = !!(weekEndIso && timelineEndIso && vStart > weekEndIso && vStart <= timelineEndIso);
-                            return isTailOfCurrentWeek;
-                        }
-                    }
-
-                    // 일반 휴가: 현재 주차 core timeline 내에서 시작하는 경우 포함
-                    return !!(weekStartIso && weekEndIso && vStart >= weekStartIso && vStart <= weekEndIso);
-                };
-
                 // Collect all movements for this member that belong to the current period:
                 // 1. 수요일부터 다음주 화요일 사이에 있는 외박과 그와 연계되는 휴가
                 // 2. 외휴연계 혹은 휴외연계되지 않는 기간 내 휴가
@@ -203,11 +144,6 @@ export function MovementGrid({ timeline, dataList, dbMembers, baseDate, movement
                     movements,
                     member.dayStatuses
                 );
-                const memberMovements = [...allPeriodMovements];
-
-                let contiguousStart = '';
-                let contiguousEnd = '';
-
                 const checkStatusOnDate = (date: Date): boolean => {
                     const m = date.getMonth() + 1;
                     const d = date.getDate();
@@ -231,86 +167,27 @@ export function MovementGrid({ timeline, dataList, dbMembers, baseDate, movement
                     return false;
                 };
 
-                // 타임라인 내에 vacation이나 linked 또는 vacation-pass-depart가 있는지 확인
-                const hasVacationOnTimeline = timeline.some(dStr => {
-                    const st = member.dayStatuses[dStr];
-                    return st === 'vacation' || st === 'linked' || st === 'vacation-pass-depart';
-                });
-
-                // 만약 타임라인에 휴가/외휴연계/복귀외박출발 잔디가 있는데, memberMovements에 vacation이 없거나 범위가 좁다면 보강
-                if (hasVacationOnTimeline) {
-                    const existingVac = memberMovements.find(m => m.type === 'vacation');
-
-                    const matchedTimelineDates = timeline.filter(dStr => {
-                        const st = member.dayStatuses[dStr];
-                        return st === 'vacation' || st === 'linked' || st === 'vacation-pass-depart';
-                    });
-
-                    if (matchedTimelineDates.length > 0) {
-                        const [firstM, firstD] = matchedTimelineDates[0].split('.').map(Number);
-                        const [lastM, lastD] = matchedTimelineDates[matchedTimelineDates.length - 1].split('.').map(Number);
-                        let sObj = new Date(yearOf(firstM, firstD), firstM - 1, firstD, 12, 0, 0, 0);
-                        let eObj = new Date(yearOf(lastM, lastD), lastM - 1, lastD, 12, 0, 0, 0);
-
-                        if (matchedTimelineDates[0] === timeline[0]) {
-                            let prevD = new Date(sObj);
-                            prevD.setDate(prevD.getDate() - 1);
-                            while (checkStatusOnDate(prevD)) {
-                                sObj = new Date(prevD);
-                                prevD.setDate(prevD.getDate() - 1);
-                            }
-                        }
-
-                        if (matchedTimelineDates[matchedTimelineDates.length - 1] === timeline[timeline.length - 1]) {
-                            let nextD = new Date(eObj);
-                            nextD.setDate(nextD.getDate() + 1);
-                            while (checkStatusOnDate(nextD)) {
-                                eObj = new Date(nextD);
-                                nextD.setDate(nextD.getDate() + 1);
-                            }
-                        }
-
-                        contiguousStart = `${sObj.getFullYear()}-${String(sObj.getMonth() + 1).padStart(2, '0')}-${String(sObj.getDate()).padStart(2, '0')}`;
-                        contiguousEnd = `${eObj.getFullYear()}-${String(eObj.getMonth() + 1).padStart(2, '0')}-${String(eObj.getDate()).padStart(2, '0')}`;
-                    }
-
-                    if (contiguousStart && contiguousEnd) {
-                        const shouldInclude = shouldIncludeVacationInWeek(contiguousStart, contiguousEnd);
-                        if (!shouldInclude) {
-                            const vacIdx = memberMovements.findIndex(m => m.type === 'vacation');
-                            if (vacIdx !== -1) {
-                                memberMovements.splice(vacIdx, 1);
-                            }
-                        } else {
-                            if (existingVac) {
-                                if (contiguousStart < existingVac.startDate) {
-                                    existingVac.startDate = contiguousStart;
-                                }
-                                if (contiguousEnd > existingVac.endDate) {
-                                    existingVac.endDate = contiguousEnd;
-                                }
-                                if (!existingVac.reason || existingVac.reason === '연가') {
-                                    const sD = new Date(existingVac.startDate);
-                                    const eD = new Date(existingVac.endDate);
-                                    const days = Math.round((eD.getTime() - sD.getTime()) / (1000 * 60 * 60 * 24)) + 1;
-                                    existingVac.reason = days > 0 ? `연가 ${days}일` : '연가';
-                                }
-                            } else {
-                                const sD = new Date(contiguousStart);
-                                const eD = new Date(contiguousEnd);
-                                const days = Math.round((eD.getTime() - sD.getTime()) / (1000 * 60 * 60 * 24)) + 1;
-                                memberMovements.push({
-                                    id: `synth-vac-${cleanName}`,
-                                    name: cleanName,
-                                    type: 'vacation',
-                                    startDate: contiguousStart,
-                                    endDate: contiguousEnd,
-                                    reason: days > 0 ? `연가 ${days}일` : '연가'
-                                });
-                            }
-                        }
-                    }
-                }
+                // 시트에는 휴가가 있는데 저장 기록이 없거나 짧으면 보충한다. 떨어져 있는 휴가는 따로 본다.
+                const isSheetVacation = (iso: string) => {
+                    const [y, m, d] = iso.split('-').map(Number);
+                    const st = member.dayStatuses[`${m}.${d}`];
+                    return st === 'vacation' || st === 'linked' || st === 'vacation-pass-depart'
+                        || (st === undefined && checkStatusOnDate(new Date(y, m - 1, d, 12, 0, 0, 0)));
+                };
+                const { visibleStartIso, visibleEndIso } = getCoreWindow(timeline, timelineYear);
+                const vacationBlocks = findVacationBlocks(
+                    timeline.map(dateStr => {
+                        const [m, d] = dateStr.split('.').map(Number);
+                        return `${yearOf(m, d)}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                    }),
+                    isSheetVacation
+                );
+                const memberMovements = fillVacationsFromSheet(
+                    allPeriodMovements,
+                    vacationBlocks,
+                    { start: visibleStartIso, end: visibleEndIso },
+                    cleanName
+                );
 
                 // 내용이 있는 출타만 센다. 사유 없는 잔류('잔류' 또는 빈 사유)는 비어 있는 것과 같으므로 카드를 눌러 입력할 수 있게 둔다.
                 const hasReason = memberMovements.some(m => m.type !== 'stay' || (!!m.reason && m.reason.trim() !== '잔류'));
@@ -403,11 +280,7 @@ export function MovementGrid({ timeline, dataList, dbMembers, baseDate, movement
                                         <div className="bg-gray-950 text-white text-[11px] font-medium rounded-lg py-1.5 px-2.5 whitespace-nowrap shadow-xl leading-tight text-center border border-gray-800 space-y-1">
                                             {(() => {
                                                 const sorted = [...memberMovements]
-                                                    .sort((a, b) => {
-                                                        if (a.type === b.type) return a.startDate.localeCompare(b.startDate);
-                                                        const order: Record<string, number> = { pass: 1, stay: 2, vacation: 3 };
-                                                        return (order[a.type] || 9) - (order[b.type] || 9);
-                                                    })
+                                                    .sort(compareMovementsByDate)
                                                     .filter(m => m.type === 'vacation' || m.reason)
                                                     .filter((mov, mIdx, arr) => {
                                                         if (mov.type === 'pass') {
@@ -563,8 +436,8 @@ export function MovementGrid({ timeline, dataList, dbMembers, baseDate, movement
                                 if (status !== 'linked' && status !== 'duty' && status !== 'recovery') {
                                     const curDateIso = `${yearOf(m, d)}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 
-                                    // 1) 오늘이 휴가 복귀일인지 확인 (시트 상의 contiguousEnd, movements DB의 endDate, 또는 오늘이 휴가이고 내일이 휴가가 아님)
-                                    const isVacationReturn = (contiguousEnd && curDateIso === contiguousEnd) || movements.some(mov =>
+                                    // 1) 오늘이 휴가 복귀일인지 확인 (시트 휴가 덩어리의 마지막 날, movements DB의 endDate, 또는 오늘이 휴가이고 내일이 휴가가 아님)
+                                    const isVacationReturn = vacationBlocks.some(b => b.end === curDateIso) || movements.some(mov =>
                                         mov.name === cleanName && mov.type === 'vacation' && mov.endDate === curDateIso
                                     ) || (
                                         (status === 'vacation' || status === 'vacation-pass-depart') && (() => {

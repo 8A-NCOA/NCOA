@@ -65,7 +65,7 @@ test('builds pass and leave rows for one section, sorted by enlistment, rank, na
         { name: '강건', type: 'vacation', startDate: '2026-11-24', endDate: '2026-11-27', reason: '연가 4일' },
         { name: '김케이', type: 'pass', startDate: '2026-11-21', endDate: '2026-11-22', reason: '일반 투데이' },
         { name: '신병', type: 'pass', startDate: '2026-11-21', endDate: '2026-11-22', reason: '일반 투데이' },
-        // 지난 주기에 시작했지만 이번 주기와 겹치는 휴가 (전체 기간 그대로)
+        // 지난 기간에 출발한 휴가 (이번 기간과 겹쳐도 지난 기간 문서에만 나온다)
         { name: '최현민', type: 'vacation', startDate: '2026-11-10', endDate: '2026-11-19', reason: '연가 10일' },
         // 이번 주기와 겹치지 않는 휴가
         { name: '최현민', type: 'vacation', startDate: '2026-11-25', endDate: '2026-11-27', reason: '연가 3일' },
@@ -78,11 +78,10 @@ test('builds pass and leave rows for one section, sorted by enlistment, rank, na
     ]);
     assert.deepEqual(result.leave, [
         { rankName: 'SGT Kang, Gunn', dateApproved: '24 November ~ 27 November', reason: 'ROKA Leave' },
-        { rankName: 'CPL Choi, Hyeonmin', dateApproved: '10 November ~ 19 November', reason: 'ROKA Leave' },
     ]);
 });
 
-test('leave is listed only when it overlaps the period, linked or not', () => {
+test('leave belongs to the period it departs in, linked or not', () => {
     const members = [{ name: '박', englishName: 'PARK SUBIN', rankEnglish: 'CPL', sections: ['BLC'] }];
     const movements = [
         { name: '박', type: 'pass', startDate: '2026-11-22', endDate: '2026-11-24', reason: '일반 쓰리데이' },
@@ -95,13 +94,12 @@ test('leave is listed only when it overlaps the period, linked or not', () => {
     assert.equal(next.pass.length, 0);
 });
 
-test('a long leave repeats in every period it overlaps, with its full dates', () => {
+test('a long leave is listed once, in the period it departs in, with its full dates', () => {
     const members = [{ name: '박', englishName: 'PARK SUBIN', rankEnglish: 'CPL', sections: ['BLC'] }];
     const movements = [{ name: '박', type: 'vacation', startDate: '2026-11-20', endDate: '2026-12-05', reason: '연가 16일' }];
-    for (const [s, e] of [['2026-11-18', '2026-11-24'], ['2026-11-25', '2026-12-01'], ['2026-12-02', '2026-12-08']]) {
-        const r = buildSectionTableRows(members, movements, 'BLC', s, e);
-        assert.equal(r.leave[0].dateApproved, '20 November ~ 5 December');
-    }
+    const listed = [['2026-11-18', '2026-11-24'], ['2026-11-25', '2026-12-01'], ['2026-12-02', '2026-12-08']]
+        .map(([start, end]) => buildSectionTableRows(members, movements, 'BLC', start, end).leave.map(l => l.dateApproved));
+    assert.deepEqual(listed, [['20 November ~ 5 December'], [], []]);
 });
 
 test('render: separate PASS and LEAVE tables, empty message when nothing', () => {
@@ -113,14 +111,6 @@ test('render: separate PASS and LEAVE tables, empty message when nothing', () =>
     assert.doesNotMatch(rendered.html, /LEAVE/);
     assert.match(rendered.text, /SGT Kang, Gunn\t20 November\tWeekend Pass/);
     assert.match(renderSectionTable({ pass: [], leave: [] }).text, /No pass or leave/);
-});
-
-test('a leave only on period dates missing from the sheet is not listed', () => {
-    const members = [{ name: '김', englishName: 'KIM WONBEOM', rankEnglish: 'SGT', sections: ['BLC'] }];
-    const movements = [{ name: '김', type: 'vacation', startDate: '2026-11-16', endDate: '2026-11-19', reason: '연가 4일' }];
-    // 주기 11/18~11/24, 시트 주차가 11/20부터라 보이는 날짜는 11/20~11/24
-    assert.equal(buildSectionTableRows(members, movements, 'BLC', '2026-11-18', '2026-11-24', '2026-11-20', '2026-11-24').leave.length, 0);
-    assert.equal(buildSectionTableRows(members, movements, 'BLC', '2026-11-18', '2026-11-24').leave.length, 1);
 });
 
 test("this period's holiday is written as N Day Pass; a past holiday as Compensation", () => {

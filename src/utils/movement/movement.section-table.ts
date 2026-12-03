@@ -160,8 +160,7 @@ function compareMembers(a: SectionTableMember, b: SectionTableMember): number {
 /**
  * 이번 기간(수~화)의 섹션별 외박/휴가 행.
  * - 외박: 시작일(첫 외박일)이 이번 기간 안인 기록. 같은 사유로 나눠 나간 외박은 한 줄에 '20 November, 23 November'로 묶는다.
- * - 휴가: 이번 주기 중 화면에 보이는 날짜(leaveStartIso~leaveEndIso, 없으면 주기 전체)와 하루라도 겹치는 기록.
- *   기간은 자르지 않고 전체를 쓴다 (긴 휴가는 여러 주기에 반복해서 나온다).
+ * - 휴가: 출발일이 이번 기간 안인 기록. 휴가마다 한 번만 나오고, 기간은 자르지 않고 전체를 쓴다.
  * - 정렬: 입대일 → 계급 → 이름.
  */
 export function buildSectionTableRows(
@@ -170,8 +169,6 @@ export function buildSectionTableRows(
     filter: SectionTableFilter,
     coreStartIso: string,
     coreEndIso: string,
-    leaveStartIso: string = coreStartIso,
-    leaveEndIso: string = coreEndIso,
     /** 공식 당직 휴일 이름 (이번 기간 휴일은 'N Day Pass', 지난 휴일은 Compensation) */
     holidays: MemoHolidayNames = { current: [], all: [] }
 ): SectionTableResult {
@@ -188,7 +185,7 @@ export function buildSectionTableRows(
                 .filter(mov => mov.type === 'pass' && inCore(mov.startDate))
                 .sort((a, b) => a.startDate.localeCompare(b.startDate));
             const leaves = own
-                .filter(mov => mov.type === 'vacation' && mov.startDate <= leaveEndIso && mov.endDate >= leaveStartIso)
+                .filter(mov => mov.type === 'vacation' && inCore(mov.startDate))
                 .sort((a, b) => a.startDate.localeCompare(b.startDate));
 
             const nameStr = formatMemoName(member);
