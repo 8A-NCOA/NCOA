@@ -3,7 +3,7 @@ import { History, Pencil } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { calculateRank } from '../../lib/rankUtils';
 import type { MovementRecord } from '../../types/movement/movement.type';
-import { compareMovementsByDate, fillVacationsFromSheet, findVacationBlocks } from '../../utils/movement/movement.vacation-blocks';
+import { fillVacationsFromSheet, findVacationBlocks, groupMovementsForCard } from '../../utils/movement/movement.vacation-blocks';
 import { extractPureMemberName, getPeriodMovementsForMember, applyDutySchedulesToDataList, getCoreWindow } from '../../utils/movement.utils';
 import { createMdYearResolver, timelineStartYear } from '../../utils/movement/movement.year';
 import {
@@ -279,50 +279,14 @@ export function MovementGrid({ timeline, dataList, dbMembers, baseDate, movement
                                     )}>
                                         <div className="bg-gray-950 text-white text-[11px] font-medium rounded-lg py-1.5 px-2.5 whitespace-nowrap shadow-xl leading-tight text-center border border-gray-800 space-y-1">
                                             {(() => {
-                                                const sorted = [...memberMovements]
-                                                    .sort(compareMovementsByDate)
-                                                    .filter(m => m.type === 'vacation' || m.reason)
-                                                    .filter((mov, mIdx, arr) => {
-                                                        if (mov.type === 'pass') {
-                                                            const firstIdx = arr.findIndex(o => o.type === 'pass' && o.startDate === mov.startDate && o.endDate === mov.endDate);
-                                                            return firstIdx === mIdx;
-                                                        }
-                                                        return true;
-                                                    });
-
-                                                // Group movements with identical type and reason
-                                                const grouped: {
-                                                    type: string;
-                                                    reason: string;
-                                                    dateLabels: string[];
-                                                    items: MovementRecord[];
-                                                }[] = [];
-
-                                                sorted.forEach(mov => {
-                                                    const dateLabel = mov.startDate === mov.endDate
-                                                        ? mov.startDate.slice(5).replace('-', '.')
-                                                        : `${mov.startDate.slice(5).replace('-', '.')} ~ ${mov.endDate.slice(5).replace('-', '.')}`;
-
-                                                    const movReason = mov.reason || (mov.type === 'vacation' ? '연가' : mov.type === 'stay' ? '잔류' : '외박');
-                                                    const existing = grouped.find(g => g.type === mov.type && g.reason.trim() === movReason.trim());
-                                                    if (existing) {
-                                                        if (!existing.dateLabels.includes(dateLabel)) {
-                                                            existing.dateLabels.push(dateLabel);
-                                                        }
-                                                        existing.items.push(mov);
-                                                    } else {
-                                                        grouped.push({
-                                                            type: mov.type,
-                                                            reason: movReason,
-                                                            dateLabels: [dateLabel],
-                                                            items: [mov]
-                                                        });
-                                                    }
-                                                });
+                                                const grouped = groupMovementsForCard(memberMovements);
 
                                                 return grouped.map((group, gIdx) => {
                                                     const headerType = group.type === 'pass' ? '외박' : group.type === 'stay' ? '잔류' : '휴가';
-                                                    const dateStr = group.dateLabels.join(', ');
+                                                    const dateStr = group.items.map(mov => mov.startDate === mov.endDate
+                                                        ? mov.startDate.slice(5).replace('-', '.')
+                                                        : `${mov.startDate.slice(5).replace('-', '.')} ~ ${mov.endDate.slice(5).replace('-', '.')}`
+                                                    ).join(', ');
 
                                                     let displayReason = group.reason || (group.type === 'vacation' ? '연가' : group.type === 'stay' ? '잔류' : '외박');
                                                     if (group.type === 'vacation') {
@@ -348,15 +312,14 @@ export function MovementGrid({ timeline, dataList, dbMembers, baseDate, movement
 
                                                         if (!isVacPassLinked && !isLinked) {
                                                             group.items.forEach(vacMov => {
-                                                                const passMov = memberMovements.find(m => m.type === 'pass');
-                                                                if (passMov) {
+                                                                memberMovements.filter(m => m.type === 'pass').forEach(passMov => {
                                                                     const pStart = new Date(passMov.startDate);
                                                                     pStart.setDate(pStart.getDate() - 1);
                                                                     const pDepartIso = `${pStart.getFullYear()}-${String(pStart.getMonth() + 1).padStart(2, '0')}-${String(pStart.getDate()).padStart(2, '0')}`;
                                                                     if (vacMov.endDate === pDepartIso || vacMov.endDate === passMov.startDate) {
                                                                         isVacPassLinked = true;
                                                                     }
-                                                                }
+                                                                });
                                                             });
                                                         }
 

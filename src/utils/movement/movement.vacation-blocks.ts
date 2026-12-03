@@ -81,6 +81,34 @@ export function compareMovementsByDate(a: MovementRecord, b: MovementRecord): nu
         || (TYPE_ORDER[a.type] || 9) - (TYPE_ORDER[b.type] || 9);
 }
 
+export interface MovementCardGroup {
+    type: MovementRecord['type'];
+    reason: string;
+    /** 이 항목에 함께 적을 기록 (휴가는 항상 하나) */
+    items: MovementRecord[];
+}
+
+/**
+ * 카드 말풍선에 적을 항목을 날짜순으로 묶는다.
+ * - 외박: 당직을 피해 나눠 나간 외박은 사유가 같으므로 한 항목에 날짜를 함께 적는다
+ * - 휴가: 사유가 같아도('연가 3일'이 두 번) 서로 다른 휴가이므로 각각 적는다
+ * 같은 기간의 중복 기록은 한 번만 적는다.
+ */
+export function groupMovementsForCard(records: MovementRecord[]): MovementCardGroup[] {
+    const groups: MovementCardGroup[] = [];
+    [...records]
+        .sort(compareMovementsByDate)
+        .filter(m => m.type === 'vacation' || m.reason)
+        .filter((m, i, arr) => arr.findIndex(o => o.type === m.type && o.startDate === m.startDate && o.endDate === m.endDate) === i)
+        .forEach(m => {
+            const reason = (m.reason || '연가').trim();
+            const same = m.type === 'vacation' ? undefined : groups.find(g => g.type === m.type && g.reason === reason);
+            if (same) same.items.push(m);
+            else groups.push({ type: m.type, reason, items: [m] });
+        });
+    return groups;
+}
+
 /**
  * 이번 기간 문서(출타 특이사항)에 적을 휴가: 출발일이 이번 기간(수~화) 안인 것만, 날짜순.
  * 휴가마다 출발일은 하나이므로 어느 기간엔가 꼭 한 번만 적힌다. 외박과 이어졌는지는 보지 않는다.

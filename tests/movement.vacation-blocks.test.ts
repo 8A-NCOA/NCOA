@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compareMovementsByDate, fillVacationsFromSheet, findVacationBlocks, vacationsDepartingIn } from '../src/utils/movement/movement.vacation-blocks.ts';
+import { compareMovementsByDate, fillVacationsFromSheet, findVacationBlocks, groupMovementsForCard, vacationsDepartingIn } from '../src/utils/movement/movement.vacation-blocks.ts';
 
 const dates = Array.from({ length: 10 }, (_, i) => `2026-12-${String(i + 2).padStart(2, '0')}`);
 const window = { start: '2026-12-02', end: '2026-12-08' };
@@ -64,4 +64,32 @@ test('특이사항 휴가: 출발일이 든 기간에 한 번만 나온다 (떨�
     assert.deepEqual(listed('2026-11-25', '2026-11-25', '2026-12-01'), ['11-29~12-01']);
     assert.deepEqual(listed('2026-12-02', '2026-12-02', '2026-12-08'), ['12-04~12-04', '12-07~12-09']);
     assert.deepEqual(listed('2026-12-09', '2026-12-09', '2026-12-15'), []);
+});
+
+const groupsOf = (records: any[]) =>
+    groupMovementsForCard(records).map(g => [g.type, g.reason, g.items.map(m => `${m.startDate}~${m.endDate}`)]);
+
+// 실제 사례: 12/7~12/9 연가 3일 → 12/12~12/13 외박 → 12/14~12/16 연가 3일
+test('말풍선: 사유가 같은 두 휴가도 따로, 날짜순으로 적는다', () => {
+    assert.deepEqual(groupsOf([
+        rec('vacation', '2026-12-14', '2026-12-16', '연가 3일'),
+        rec('pass', '2026-12-12', '2026-12-13', '일반 투데이'),
+        rec('vacation', '2026-12-07', '2026-12-09', '연가 3일'),
+    ]), [
+        ['vacation', '연가 3일', ['2026-12-07~2026-12-09']],
+        ['pass', '일반 투데이', ['2026-12-12~2026-12-13']],
+        ['vacation', '연가 3일', ['2026-12-14~2026-12-16']],
+    ]);
+});
+
+test('말풍선: 당직을 피해 나눠 나간 외박은 한 항목, 같은 기간의 중복 기록은 한 번만', () => {
+    assert.deepEqual(groupsOf([
+        rec('pass', '2026-12-05', '2026-12-05', 'KOM 포데이'),
+        rec('pass', '2026-12-07', '2026-12-08', 'KOM 포데이'),
+        rec('vacation', '2026-12-09', '2026-12-09', '연가 1일'),
+        rec('vacation', '2026-12-09', '2026-12-09', '연가 1일'),
+    ]), [
+        ['pass', 'KOM 포데이', ['2026-12-05~2026-12-05', '2026-12-07~2026-12-08']],
+        ['vacation', '연가 1일', ['2026-12-09~2026-12-09']],
+    ]);
 });
