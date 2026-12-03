@@ -10,8 +10,14 @@ export interface RollCallCacheEntry {
     /** 이 결과를 계산할 때의 상태. 지금 상태와 같을 때만 최신으로 본다 */
     stamp: string;
     data: RollCallData;
+    /** 서버가 마지막으로 계산하거나 확인한 시각 */
     savedAt: number;
 }
+
+/** 알림 없이 시트가 바뀐 경우에 대비해, 맞는 캐시도 이만큼 지나면 한 번 더 계산해 확인한다 */
+const VERIFY_AFTER_MS = 10 * 60 * 1000;
+
+export const needsVerify = (savedAt: number, now: number) => now - savedAt >= VERIFY_AFTER_MS;
 
 /** 점호 결과를 바꾸는 모든 것: 규칙 버전, 시트 수정 시각, 인원, 캘린더 (날짜와 운영/테스트는 저장 위치로 나눈다) */
 export const rollCallStamp = (p: { updatedAt: string; members: string; schedules: string }) =>

@@ -3,6 +3,7 @@ import { Settings, FileUp } from 'lucide-react';
 import { useCalendarSync } from '../../hooks/calendar/calendar.sync.hook';
 import { useCalendarSchedule } from '../../hooks/calendar/calendar.schedule.hook';
 import { useCalendarTemplate } from '../../hooks/calendar/calendar.template.hook';
+import { CalendarGridSkeleton } from '../tab-skeletons.component';
 import { CalendarHeader } from '../calendar/calendar.header.component';
 import { CalendarGrid } from '../calendar/calendar.grid.component';
 import { EventModal } from '../calendar/calendar.event-modal.component';
@@ -42,7 +43,7 @@ export default function CalendarTab({ baseDate }: CalendarTabProps) {
 
     // 1. Data Sync Hook
     const {
-        events, members, ktaScheduleTemplate, blcScheduleTemplate,
+        loading, events, members, ktaScheduleTemplate, blcScheduleTemplate,
         setKtaScheduleTemplate, setBlcScheduleTemplate,
         ktaTemplateVersion, blcTemplateVersion
     } = useCalendarSync();
@@ -110,6 +111,22 @@ export default function CalendarTab({ baseDate }: CalendarTabProps) {
             }
         });
     };
+
+    // 일정이 다 오기 전에 당직 횟수 등을 빈 데이터로 계산하거나 저장하지 않게, 틀만 보여준다
+    if (loading) {
+        return (
+            <div className="w-full max-w-7xl mx-auto pb-nav-clearance">
+                <CalendarHeader
+                    currentDate={currentDate}
+                    prevMonth={prevMonth}
+                    nextMonth={nextMonth}
+                    mode={calendarMode}
+                    setMode={setCalendarMode}
+                />
+                <CalendarGridSkeleton />
+            </div>
+        );
+    }
 
     return (
         <div className="w-full max-w-7xl mx-auto pb-nav-clearance animate-in fade-in duration-500">

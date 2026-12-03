@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
-import { collection, onSnapshot, query } from 'firebase/firestore';
+import { collection, query } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
+import { watchConfirmed } from '../../utils/freshness/recent-queries';
 import { compareMembersByHobong } from '../../lib/rankUtils';
 
 export interface MemberDoc {
@@ -26,12 +27,14 @@ export interface MemberDoc {
 
 export function usePersonnel(baseDate: Date) {
     const [members, setMembers] = useState<MemberDoc[]>([]);
+    const [loading, setLoading] = useState(true);
     const [addOpen, setAddOpen] = useState(false);
     const [addingRole, setAddingRole] = useState<'member' | 'runner' | 'holdover'>('member');
     const [selectedId, setSelectedId] = useState<string | null>(null);
 
     useEffect(() => {
-        const unsub = onSnapshot(query(collection(db, 'members')), (snap) => {
+        const unsub = watchConfirmed(query(collection(db, 'members')), (snap) => {
+            setLoading(false);
             const rows: MemberDoc[] = snap.docs.map((d) => ({
                 id: d.id,
                 ...(d.data() as Omit<MemberDoc, 'id'>),
@@ -57,6 +60,7 @@ export function usePersonnel(baseDate: Date) {
         : null;
 
     return {
+        loading,
         members,
         addOpen,
         setAddOpen,

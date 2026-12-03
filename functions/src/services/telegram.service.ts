@@ -6,14 +6,16 @@ import { getKSTDateStr, getKSTTimeStr } from "../utils/date.util";
 import { getMemberDisplayName, compareMembersByHobong } from "../utils/rank.util";
 import { parseSheetEvents, parseScheduleEvents } from "../utils/sheet.util";
 import { deleteDailyReturns } from "../repositories/return.repository";
-import { getDebugSetting, updateDebugSetting, getSeniorSetting, updateSeniorSetting, getSpreadsheetSetting, updateSpreadsheetSetting, getTelegramSetting, updateTelegramSetting } from "../repositories/setting.repository";
+import { getDebugSetting, updateDebugSetting, getSeniorSetting, updateSeniorSetting, getSpreadsheetSetting, updateSpreadsheetSetting, getMovementSetting, getTelegramSetting, updateTelegramSetting } from "../repositories/setting.repository";
 import { getSheetData } from "../repositories/sheet.repository";
-import { isDateDuringKtaPeriod, KTA_EVENING_PATROL_REMINDER_MESSAGE } from "../utils/kta.util";
+import { addDaysToIsoDate, isDateDuringKtaPeriod, KTA_EVENING_PATROL_REMINDER_MESSAGE } from "../utils/kta.util";
 import { parseAndSaveDayPass, getDayPassReport, clearDayPassReport, cancelDayPassEntriesFromMessage } from "./daypass.service";
 import { db } from "../config/firebase.config";
 
 import { getAllMembers } from "../repositories/member.repository";
-import { getAllSchedules } from "../repositories/schedule.repository";
+import { getAllSchedules, getSchedulesStartingBetween } from "../repositories/schedule.repository";
+import { getMovementsStartingOn } from "../repositories/movement.repository";
+import { expectedReturnees, returnListStamp } from "../utils/returnees.util";
 
 const TELEGRAM_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 
@@ -56,106 +58,61 @@ export async function sendKtaEveningPatrolReminder(targetDateStr?: string) {
     return { sent: true, date: todayStr, chatId };
 }
 
+/** 유급생 일정을 볼 범위 (오늘 복귀하는 일정은 이 안에 시작한다) */
+const SCHEDULE_LOOKBACK_DAYS = 31;
+
 export async function getTodayReturneesHelper(todayStr: string) {
     const docRef = db.collection("dailyReturns").doc(todayStr);
-    const [docSnap, members] = await Promise.all([
+    const [docSnap, members, spreadsheetSetting, movementSetting] = await Promise.all([
         docRef.get(),
         getAllMembers(),
+        getSpreadsheetSetting(),
+        getMovementSetting(),
     ]);
 
     // 유급생(holdover)과 미군 러너(runner)는 복귀 대상자에서 제외
-    const excludedNames = new Set(
+    const excludedNames = new Set<string>(
         members.filter((m) => m.role === "holdover" || m.role === "runner").map((m) => m.name)
     );
 
-    const [settingsSnap, movementSnap, movementsSnap] = await Promise.all([
-        db.collection("settings").doc("spreadsheet").get(),
-        db.collection("settings").doc("movement").get(),
-        db.collection("movements").get()
-    ]);
-    const sheetUpdatedAt = settingsSnap.exists ? settingsSnap.data()?.updatedAt?.toMillis() || 0 : 0;
-    const movementUpdatedAt = movementSnap.exists ? movementSnap.data()?.updatedAt?.toMillis() || 0 : 0;
-    const allowVacationPassLink = movementSnap.exists ? !!movementSnap.data()?.allowVacationPassLink : false;
-    const movementsData = movementsSnap.docs.map(d => d.data());
-
-    const cacheUpdatedAt = docSnap.exists ? docSnap.data()?.updatedAt?.toMillis() || 0 : 0;
-
-    let data: any = docSnap.exists ? docSnap.data() : {
-        expectedVacation: [], expectedPass: [],
-        returnedVacation: [], returnedPass: []
+    const saved: any = docSnap.data() || {};
+    const keep = (names?: string[]) => (names || []).filter((n) => !excludedNames.has(n));
+    const data: any = {
+        ...saved,
+        expectedVacation: keep(saved.expectedVacation),
+        expectedPass: keep(saved.expectedPass),
+        returnedVacation: keep(saved.returnedVacation),
+        returnedPass: keep(saved.returnedPass),
     };
 
-    if (!docSnap.exists || cacheUpdatedAt < sheetUpdatedAt || cacheUpdatedAt < movementUpdatedAt) {
-        const baseDate = new Date(todayStr);
-        const tomorrow = new Date(baseDate);
-        tomorrow.setDate(tomorrow.getDate() + 1);
-        const tomorrowStr = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`;
+    const { stamp, settled } = returnListStamp(spreadsheetSetting, movementSetting, Date.now());
+    if (saved.listStamp !== stamp) {
+        const tomorrowStr = addDaysToIsoDate(todayStr, 1);
+        const allowVacationPassLink = !!movementSetting?.allowVacationPassLink;
 
-        const [sheetData, schedules] = await Promise.all([
+        const [sheetData, schedules, passesFromTomorrow] = await Promise.all([
             getSheetData(),
-            getAllSchedules(),
+            getSchedulesStartingBetween(addDaysToIsoDate(todayStr, -SCHEDULE_LOOKBACK_DAYS), tomorrowStr),
+            // 출타 기록은 오늘 출발하는(내일이 첫 외박일인) 외박만 필요하고, 휴외연계를 허용할 때만 쓴다
+            allowVacationPassLink ? getMovementsStartingOn(tomorrowStr) : Promise.resolve([]),
         ]);
-        const sheetEvents = parseSheetEvents(sheetData, sheetData, sheetData, todayStr, tomorrowStr);
-        const scheduleEvents = parseScheduleEvents(schedules, [todayStr, tomorrowStr]);
-        const allEvents = [...sheetEvents, ...scheduleEvents];
+        const events = [
+            ...parseSheetEvents(sheetData, sheetData, sheetData, todayStr, tomorrowStr),
+            ...parseScheduleEvents(schedules, [todayStr, tomorrowStr]),
+        ];
+        const lists = expectedReturnees(events, passesFromTomorrow, todayStr, excludedNames, allowVacationPassLink);
+        Object.assign(data, lists);
 
-        const rawVacationReturns = Array.from(new Set(
-            allEvents
-                .filter((e: any) => e.type === "vacation" && e.startDate === todayStr && e.isReturnDay)
-                .map((e: any) => e.memo)
-                .filter((name: string) => !excludedNames.has(name))
-        ));
-
-        // 휴외연계 허용 여부에 따른 복귀 인원 리스트 분기:
-        // - 휴외연계 O(허용): 휴가 복귀하지 않아도 되므로 복귀 인원 리스트에서 제외
-        // - 휴외연계 X(미허용): 부대 복귀 후 다시 외박을 출발하므로 복귀 인원 리스트에 포함
-        const vacationReturns = rawVacationReturns.filter((name: string) => {
-            const hasPassDepartInEvents = allEvents.some(
-                (e: any) => e.memo === name && e.type === "pass" && e.startDate === todayStr && e.isDepartDay
-            );
-            const hasPassDepartInMovements = movementsData.some((m: any) => {
-                if (m.name !== name || m.type !== "pass" || !m.startDate) return false;
-                const pStart = new Date(m.startDate);
-                pStart.setDate(pStart.getDate() - 1);
-                const pDepartIso = `${pStart.getFullYear()}-${String(pStart.getMonth() + 1).padStart(2, "0")}-${String(pStart.getDate()).padStart(2, "0")}`;
-                // 오늘이 출발일(첫 외박일 전날)인 외박만 연계로 본다 (내일 출발하는 외박은 연계가 아니다)
-                return pDepartIso === todayStr;
-            });
-            const hasPassDepartToday = hasPassDepartInEvents || hasPassDepartInMovements;
-
-            if (hasPassDepartToday && allowVacationPassLink) {
-                return false;
-            }
-            return true;
-        });
-
-        const passReturns = Array.from(new Set(
-            allEvents
-                // 외휴연계(외박복귀/휴가출발)는 부대로 돌아오지 않고 휴가를 떠나므로 외박 복귀자가 아니다
-                .filter((e: any) => e.type === "pass" && e.startDate === todayStr && e.isReturnDay && !e.isConsecutive)
-                .map((e: any) => e.memo)
-                .filter((name: string) => !excludedNames.has(name))
-        ));
-
-        data = {
-            ...data,
-            expectedVacation: vacationReturns,
-            expectedPass: passReturns,
-            updatedAt: FieldValue.serverTimestamp()
-        };
-        await docRef.set(data, { merge: true });
-    } else {
-        // 이미 저장된 캐시 문서에 유급생이 남아있는 경우 즉시 제외
-        data = {
-            ...data,
-            expectedVacation: (data.expectedVacation || []).filter((n: string) => !excludedNames.has(n)),
-            expectedPass: (data.expectedPass || []).filter((n: string) => !excludedNames.has(n)),
-            returnedVacation: (data.returnedVacation || []).filter((n: string) => !excludedNames.has(n)),
-            returnedPass: (data.returnedPass || []).filter((n: string) => !excludedNames.has(n)),
-        };
+        // 복귀 예정 명단만 쓴다. 그사이 들어온 다른 사람의 복귀 보고(returned*)를 덮어쓰지 않는다.
+        // 방금 고친 시트면 listStamp를 남기지 않아 다음 조회 때 다시 만든다.
+        await docRef.set({
+            ...lists,
+            listStamp: settled ? stamp : FieldValue.delete(),
+            updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
     }
 
-    return { data, docRef };
+    return { data, docRef, members };
 }
 
 export async function processTelegramMessage(body: any) {
@@ -503,7 +460,7 @@ export async function processTelegramMessage(body: any) {
         }
 
         if (isReturnCmd) {
-            const { data: returnsData, docRef } = await getTodayReturneesHelper(todayStr);
+            const { data: returnsData, docRef, members: membersList } = await getTodayReturneesHelper(todayStr);
 
             if (cmdName === "/reset") {
                 await docRef.delete();
@@ -552,9 +509,6 @@ export async function processTelegramMessage(body: any) {
                 const updatedData = updatedSnap.data() || {};
                 const returnedVacation = updatedData.returnedVacation || [];
                 const returnedPass = updatedData.returnedPass || [];
-
-                const membersSnap = await db.collection("members").get();
-                const membersList = membersSnap.docs.map((doc: any) => doc.data());
 
                 const sortMembers = (names: string[], allMembers: any[]) => {
                     return names.map((n: string) => {
@@ -787,8 +741,6 @@ export async function processTelegramMessage(body: any) {
                 const sheetData = await getSheetData();
                 const sheetEvents = parseSheetEvents(sheetData, sheetData, sheetData, todayStr, tomorrowStr);
 
-                const membersSnap = await db.collection("members").get();
-                const membersList = membersSnap.docs.map(doc => doc.data() as any);
                 const excludedNames = new Set(
                     membersList.filter((m: any) => m.role === "holdover" || m.role === "runner").map((m: any) => m.name)
                 );

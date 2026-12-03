@@ -1,6 +1,5 @@
 import { processRollCallData } from "./rollCall.service";
 import { getTodayReturneesHelper } from "./telegram.service";
-import { getAllMembers } from "../repositories/member.repository";
 import { compareMembersByHobong, getMemberDisplayName } from "../utils/rank.util";
 
 function getPreviousDateStr(dateStr: string): string {
@@ -50,14 +49,13 @@ export async function getKakaoRollCallStatus(todayStr: string) {
 }
 
 export async function getKakaoUnreturnedStatus(todayStr: string) {
-    const { data: returnsData } = await getTodayReturneesHelper(todayStr);
+    const { data: returnsData, members } = await getTodayReturneesHelper(todayStr);
 
     const rv = returnsData.returnedVacation || [];
     const rp = returnsData.returnedPass || [];
     const uv = (returnsData.expectedVacation || []).filter((n: string) => !rv.includes(n));
     const up = (returnsData.expectedPass || []).filter((n: string) => !rp.includes(n));
 
-    const members = await getAllMembers();
     const asOfDate = new Date(todayStr);
     const sortMembers = (names: string[]) => {
         return names.map((n: string) => {

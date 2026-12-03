@@ -3,7 +3,8 @@ import { useMovementSync } from '../../hooks/movement/movement.sync.hook';
 import { MovementHeader } from '../movement/movement.header.component';
 import { MovementSheetView } from '../movement/movement.sheet-view.component';
 import { MovementExcelView } from '../movement/movement.excel-view.component';
-import { FreshnessBadge, SkeletonLines } from '../freshness-badge.component';
+import { FreshnessBadge } from '../freshness-badge.component';
+import { MovementCardsSkeleton } from '../tab-skeletons.component';
 import { MovementAmbiguousModal } from '../movement/movement.ambiguous-modal.component';
 
 interface MovementTabProps {
@@ -53,15 +54,7 @@ export default function MovementTab({ baseDate }: MovementTabProps) {
                 </div>
             )}
 
-            {loading && viewMode === 'sheet' && (
-                <div className="space-y-3">
-                    {[0, 1, 2, 3].map(i => (
-                        <div key={i} className="p-5 bg-white border border-gray-200 rounded-3xl">
-                            <SkeletonLines widths={['30%', '90%', '65%']} />
-                        </div>
-                    ))}
-                </div>
-            )}
+            {loading && viewMode === 'sheet' && <MovementCardsSkeleton />}
 
             {!loading && viewMode === 'sheet' && <FreshnessBadge status={freshness} />}
 

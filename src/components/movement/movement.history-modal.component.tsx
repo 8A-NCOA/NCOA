@@ -1,4 +1,7 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import { collection, getDocs, query, where } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
+import { SkeletonLines } from '../freshness-badge.component';
 import { X, Calendar, ClipboardList } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import type { MovementRecord } from '../../types/movement/movement.type';
@@ -36,8 +39,23 @@ export function MovementHistoryModal({
         };
     }, []);
 
+    // 외특 탭은 최근 기록만 구독하므로, 그보다 앞선 기록은 창을 열 때 이 사람 것만 읽는다
+    const [saved, setSaved] = useState<MovementRecord[] | null>(null);
+    const [loadFailed, setLoadFailed] = useState(false);
+    useEffect(() => {
+        let alive = true;
+        getDocs(query(collection(db, 'movements'), where('name', '==', memberName)))
+            .then(snap => { if (alive) setSaved(snap.docs.map(d => ({ id: d.id, ...d.data() } as MovementRecord))); })
+            .catch(e => {
+                console.error('출타 히스토리 읽기 실패:', e);
+                if (alive) { setSaved([]); setLoadFailed(true); }
+            });
+        return () => { alive = false; };
+    }, [memberName]);
+    const subscribedFrom = movements.reduce((min, m) => (m.startDate < min ? m.startDate : min), '9999');
+
     // Filter and sort movements for this member (descending by startDate, then by newest update/creation)
-    const memberMovements = movements
+    const memberMovements = [...movements, ...(saved || []).filter(m => m.startDate < subscribedFrom)]
         .filter(m => m.name === memberName)
         .sort((a, b) => {
             const dateCompare = b.startDate.localeCompare(a.startDate);
@@ -166,7 +184,20 @@ export function MovementHistoryModal({
 
                 {/* Body / List */}
                 <div className="p-4 sm:p-6 overflow-y-auto flex-1">
-                    {sortedWeekKeys.length === 0 ? (
+                    {loadFailed && (
+                        <p className="mb-3 px-3 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-800">
+                            지난 기록을 불러오지 못해 최근 기록만 보입니다. 창을 닫았다가 다시 열어 주세요.
+                        </p>
+                    )}
+                    {!saved ? (
+                        <div className="space-y-3">
+                            {[0, 1, 2].map(i => (
+                                <div key={i} className="p-4 border border-gray-200 rounded-2xl">
+                                    <SkeletonLines widths={['40%', '75%']} />
+                                </div>
+                            ))}
+                        </div>
+                    ) : sortedWeekKeys.length === 0 ? (
                         <div className="text-center py-12 text-gray-400">
                             <Calendar className="w-10 h-10 sm:w-12 sm:h-12 mx-auto mb-3 opacity-30" />
                             <p className="font-bold text-xs sm:text-sm">출타 히스토리 내역이 없습니다.</p>

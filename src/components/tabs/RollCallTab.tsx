@@ -13,6 +13,8 @@ import { RollCallMentionInput } from '../rollcall/rollcall.mention-input.compone
 import { RollCallScheduleList } from '../rollcall/rollcall.schedule-list.component';
 
 interface RollCallTabProps {
+    /** 지금 보고 있는 탭인지 (안 볼 때는 점호를 계산하지 않는다) */
+    active: boolean;
     healthNote: string;
     setHealthNote: Dispatch<SetStateAction<string>>;
     tomorrowNote: string;
@@ -28,10 +30,10 @@ interface RollCallTabProps {
     addCustomSchedule: (name: string) => void;
     removeCustomSchedule: (name: string) => void;
     toggleMember: (memberName: string, category: string) => void;
-    holidays?: { startDate: string; endDate: string }[];
 }
 
 export default function RollCallTab({
+    active,
     healthNote,
     setHealthNote,
     tomorrowNote,
@@ -46,7 +48,7 @@ export default function RollCallTab({
     removeCustomSchedule,
     toggleMember,
 }: RollCallTabProps) {
-    const { rollCallData, status, handleManualRefresh } = useRollCallSync(baseDate);
+    const { rollCallData, status, handleManualRefresh } = useRollCallSync(baseDate, active);
     const { members: allMembers } = useMembers();
 
     // baseDate 기준으로 전입일(joinDate)이 미래인 부대원 필터링 (없는 사람 취급) 및 호봉순(짬순) 정렬

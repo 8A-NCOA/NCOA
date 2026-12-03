@@ -1,7 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { getAllMembers } from "../repositories/member.repository";
-import { getAllSchedules } from "../repositories/schedule.repository";
+import { getSchedulesStartingBetween } from "../repositories/schedule.repository";
 import { getSheetData } from "../repositories/sheet.repository";
+import { addDaysToIsoDate } from "../utils/kta.util";
 import { parseSheetEvents, parseScheduleEvents, rollCallLists } from "../utils/sheet.util";
 import { getMemberDisplayName, compareMembersByHobong } from "../utils/rank.util";
 
@@ -15,7 +16,8 @@ export async function processRollCallData(dateStr: string, options: { excludeHol
 
     const [members, schedules] = await Promise.all([
         getAllMembers(),
-        getAllSchedules(),
+        // 오늘·내일에 걸치는 일정과, 모레가 휴일인지(내일이 공식 외박 출발일인지)만 필요하다
+        getSchedulesStartingBetween(addDaysToIsoDate(dateStr, -31), addDaysToIsoDate(dateStr, 2)),
     ]);
 
     const sheetData = await getSheetData();

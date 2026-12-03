@@ -1,18 +1,23 @@
-import { useState, useEffect, lazy, startTransition, Suspense } from 'react';
+import { useState, useEffect, lazy, startTransition, Suspense, type ReactNode } from 'react';
 import BottomNav from './components/BottomNav';
 import { MovementSaveStatus } from './components/movement/movement.save-status.component';
-import RollCallTab from './components/tabs/RollCallTab';
+import { TabSkeleton } from './components/tab-skeletons.component';
 import { auth, db } from './lib/firebase';
-import { onSnapshot, doc, collection, query, where } from 'firebase/firestore';
+import { onSnapshot, doc } from 'firebase/firestore';
 import { onAuthStateChanged, signInAnonymously } from 'firebase/auth';
 import { useRollCallSchedule } from './hooks/rollcall/rollcall.schedule.hook';
+import { schedulesFrom } from './utils/freshness/data-window';
+import { recentSchedules } from './utils/freshness/recent-queries';
+import { DEFAULT_TAB, readSavedTab, saveTab } from './utils/active-tab';
 
+const loadRollCallTab = () => import('./components/tabs/RollCallTab');
 const loadPersonnelTab = () => import('./components/tabs/PersonnelTab');
 const loadCalendarTab = () => import('./components/tabs/CalendarTab');
 const loadMovementTab = () => import('./components/tabs/MovementTab');
 const loadSettingsTab = () => import('./components/tabs/SettingsTab');
 const loadDutyScheduler = () => import('./components/duty/DutySchedulerWorkspace');
 
+const RollCallTab = lazy(loadRollCallTab);
 const PersonnelTab = lazy(loadPersonnelTab);
 const CalendarTab = lazy(loadCalendarTab);
 const MovementTab = lazy(loadMovementTab);
@@ -40,11 +45,19 @@ function formatDateStr(dateStr: unknown): string | null {
   return null;
 }
 
+const keepIfSame = <T,>(prev: T, next: T): T => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
+
+/** 탭 하나의 자리. 열기 전에는 아무것도 만들지 않고, 연 뒤에는 숨겨만 두어 다시 올 때 바로 보인다 */
+function TabPanel({ tab, activeTab, opened, children }: { tab: string; activeTab: string; opened: boolean; children: ReactNode }) {
+  return (
+    <div className={activeTab === tab ? '' : 'hidden'}>
+      {opened && <Suspense fallback={<TabSkeleton tab={tab} />}>{children}</Suspense>}
+    </div>
+  );
+}
+
 function App() {
-  const [activeTab, setActiveTab] = useState(() => {
-    const savedTab = localStorage.getItem('ncoa_active_tab');
-    return savedTab || 'rollcall';
-  });
+  const [activeTab, setActiveTab] = useState(readSavedTab);
   const [visitedTabs, setVisitedTabs] = useState<Set<string>>(() => new Set([activeTab]));
   const [showDutyScheduler, setShowDutyScheduler] = useState(() => {
     return localStorage.getItem('ncoa_show_duty_scheduler') === 'true';
@@ -55,7 +68,7 @@ function App() {
   }, [showDutyScheduler]);
 
   useEffect(() => {
-    localStorage.setItem('ncoa_active_tab', activeTab);
+    saveTab(activeTab);
     setVisitedTabs(prev => {
       if (prev.has(activeTab)) return prev;
       const next = new Set(prev);
@@ -63,6 +76,10 @@ function App() {
       return next;
     });
   }, [activeTab]);
+
+  /** 한 번이라도 연 탭만 화면과 구독을 만든다 (외특은 아래에서 미리 연다) */
+  const isOpened = (tab: string) => tab === activeTab || visitedTabs.has(tab);
+  const rollCallOpened = isOpened('rollcall');
 
   // RollCallTab states lifted to persist across tab switches
   const [healthNote, setHealthNote] = useState('');
@@ -97,33 +114,26 @@ function App() {
     return () => unsubscribe();
   }, []);
 
-  // 첫 화면(점호) 렌더링이 완료된 후, 브라우저 유휴 시간(Idle)에 나머지 탭을 백그라운드에서 순차적 다운로드 및 사전 마운트(Pre-mount)
+  // 첫 화면을 그린 뒤 브라우저 유휴 시간에 나머지 탭의 코드를 미리 받는다.
+  // 데이터는 외특 탭만 미리 받고, 다른 탭은 처음 누를 때 받는다 (Firestore는 읽은 문서 수만큼 요금이 붙는다)
   useEffect(() => {
     let dutyTimer: any = null;
 
     const prefetchTabs = async () => {
-      // 1. 핵심 탭 모듈 비동기 다운로드
-      await Promise.allSettled([
-        loadPersonnelTab(),
-        loadCalendarTab(),
-        loadMovementTab(),
-      ]);
-
-      // 2. JS 다운로드가 끝나면 백그라운드(hidden)에 탭 컴포넌트들을 사전 마운트!
-      // 이렇게 하면 캘린더/외특/인원 탭의 내부 훅(useMovementSync 구글 시트 요청 등)이
-      // 사용자가 탭을 누르기 전에 백그라운드에서 데이터를 모두 다운로드해 둡니다.
-      // (transition: 뒤에서 준비하는 동안 지금 보는 탭이 로딩 표시로 바뀌어 깜빡이지 않게 한다)
+      await loadMovementTab().catch(() => undefined);
+      // transition: 뒤에서 준비하는 동안 지금 보는 탭의 조작이 끊기지 않게 한다
       startTransition(() => {
-        setVisitedTabs(prev => {
-          const next = new Set(prev);
-          next.add('personnel');
-          next.add('calendar');
-          next.add('movement');
-          return next;
-        });
+        setVisitedTabs(prev => (prev.has(DEFAULT_TAB) ? prev : new Set(prev).add(DEFAULT_TAB)));
       });
 
-      // 3. 최후순위: 핵심 탭 준비 후 여유 있게 PC 전용 당직 플래너 다운로드
+      await Promise.allSettled([
+        loadRollCallTab(),
+        loadPersonnelTab(),
+        loadCalendarTab(),
+        loadSettingsTab(),
+      ]);
+
+      // 최후순위: 핵심 탭 준비 후 여유 있게 PC 전용 당직 플래너 다운로드
       const scheduleLowestPriority = () => {
         if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
           (window as any).requestIdleCallback(() => loadDutyScheduler(), { timeout: 5000 });
@@ -150,10 +160,12 @@ function App() {
     }
   }, []);
 
-  // KTA, BLC, Holiday 데이터 구독
+  // 점호 탭의 주요 일정에 쓰는 KTA, BLC, Holiday 구독. 점호 탭을 연 뒤에만 하고,
+  // 일정은 외특·점호 탭과 같은 쿼리를 써서 두 번 읽지 않는다.
+  const schedulesSince = schedulesFrom(new Date(), baseDate);
   useEffect(() => {
-    const qSchedules = query(collection(db, 'schedules'), where('type', 'in', ['kta', 'blc', 'holiday']));
-    const unsubSchedules = onSnapshot(qSchedules, (snap) => {
+    if (!rollCallOpened) return;
+    const unsubSchedules = onSnapshot(recentSchedules(schedulesSince), (snap) => {
       const kBatches: { batch: string, startDate: string, ktaType?: 'A' | 'B', memo?: string }[] = [];
       const bBatches: { batch: string, startDate: string, memo?: string }[] = [];
       const hDays: {startDate: string, endDate: string}[] = [];
@@ -179,10 +191,11 @@ function App() {
           }
         }
       });
-      setKtaBatches(kBatches);
-      setBlcBatches(bBatches);
-      setHolidays(hDays);
-      setDutyHolidays(dHolidays);
+      // 당직 등 다른 일정이 바뀐 알림에는 값을 그대로 둔다 (바뀌면 아래에서 주요 일정을 다시 채워, 직접 고친 내용을 덮는다)
+      setKtaBatches(prev => keepIfSame(prev, kBatches));
+      setBlcBatches(prev => keepIfSame(prev, bBatches));
+      setHolidays(prev => keepIfSame(prev, hDays));
+      setDutyHolidays(prev => keepIfSame(prev, dHolidays));
     });
 
     const unsubKtaTemplate = onSnapshot(doc(db, 'settings', 'ktaTemplate'), (snap) => {
@@ -198,7 +211,7 @@ function App() {
       unsubKtaTemplate();
       unsubBlcTemplate();
     };
-  }, []);
+  }, [rollCallOpened, schedulesSince]);
 
   // 점호 탭 3번(주요일정) 자동 입력 로직 (다중 KTA/BLC 기수)
   useEffect(() => {
@@ -318,12 +331,6 @@ function App() {
     </Suspense>
   );
 
-  const renderTabFallback = () => (
-    <div className="flex items-center justify-center py-20">
-      <div className="w-6 h-6 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
-    </div>
-  );
-
   return (
     <>
     {dutySchedulerOverlay}
@@ -351,8 +358,9 @@ function App() {
 
       <main className="w-full max-w-md min-h-screen bg-white shadow-2xl relative">
         <div className="min-h-full safe-area-top pb-12 px-4 sm:px-6 pt-4">
-          <div className={activeTab === 'rollcall' ? '' : 'hidden'}>
-            <RollCallTab 
+          <TabPanel tab="rollcall" activeTab={activeTab} opened={rollCallOpened}>
+            <RollCallTab
+              active={activeTab === 'rollcall'}
               healthNote={healthNote}
               setHealthNote={setHealthNote}
               tomorrowNote={tomorrowNote}
@@ -366,23 +374,20 @@ function App() {
               addCustomSchedule={addCustomSchedule}
               removeCustomSchedule={removeCustomSchedule}
               toggleMember={toggleMember}
-              holidays={holidays}
             />
-          </div>
-          <Suspense fallback={renderTabFallback()}>
-            <div className={activeTab === 'calendar' ? '' : 'hidden'}>
-              {visitedTabs.has('calendar') && <CalendarTab baseDate={baseDate} />}
-            </div>
-            <div className={activeTab === 'movement' ? '' : 'hidden'}>
-              {visitedTabs.has('movement') && <MovementTab baseDate={baseDate} />}
-            </div>
-            <div className={activeTab === 'personnel' ? '' : 'hidden'}>
-              {visitedTabs.has('personnel') && <PersonnelTab baseDate={baseDate} />}
-            </div>
-            <div className={activeTab === 'settings' ? '' : 'hidden'}>
-              {visitedTabs.has('settings') && <SettingsTab />}
-            </div>
-          </Suspense>
+          </TabPanel>
+          <TabPanel tab="calendar" activeTab={activeTab} opened={isOpened('calendar')}>
+            <CalendarTab baseDate={baseDate} />
+          </TabPanel>
+          <TabPanel tab="movement" activeTab={activeTab} opened={isOpened('movement')}>
+            <MovementTab baseDate={baseDate} />
+          </TabPanel>
+          <TabPanel tab="personnel" activeTab={activeTab} opened={isOpened('personnel')}>
+            <PersonnelTab baseDate={baseDate} />
+          </TabPanel>
+          <TabPanel tab="settings" activeTab={activeTab} opened={isOpened('settings')}>
+            <SettingsTab />
+          </TabPanel>
         </div>
 
         <MovementSaveStatus />

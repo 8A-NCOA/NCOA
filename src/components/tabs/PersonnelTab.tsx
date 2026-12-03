@@ -2,6 +2,7 @@ import { usePersonnel } from '../../hooks/personnel/personnel.hook';
 import { PersonnelHeader } from '../personnel/personnel.header.component';
 import { PersonnelFormModal } from '../personnel/personnel.form-modal.component';
 import { PersonnelDetailModal } from '../personnel/personnel.detail-modal.component';
+import { TabSkeleton } from '../tab-skeletons.component';
 import { calculateRank } from '../../lib/rankUtils';
 import { Plus, ChevronRight } from 'lucide-react';
 import { cn } from '../../lib/utils';
@@ -12,6 +13,7 @@ interface PersonnelTabProps {
 
 export default function PersonnelTab({ baseDate }: PersonnelTabProps) {
     const {
+        loading,
         addOpen,
         setAddOpen,
         addingRole,
@@ -25,6 +27,8 @@ export default function PersonnelTab({ baseDate }: PersonnelTabProps) {
     } = usePersonnel(baseDate);
 
     const dateStr = `${baseDate.getFullYear()}-${String(baseDate.getMonth() + 1).padStart(2, '0')}-${String(baseDate.getDate()).padStart(2, '0')}`;
+
+    if (loading) return <TabSkeleton tab="personnel" />;
 
     return (
         <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500 pb-20">

@@ -1,9 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import Papa from 'papaparse';
 import axios from 'axios';
-import { doc, onSnapshot, setDoc, serverTimestamp, collection, getDoc, getDocFromServer, type DocumentSnapshot, type QuerySnapshot } from 'firebase/firestore';
+import { doc, onSnapshot, setDoc, serverTimestamp, collection, getDoc, getDocFromServer, type DocumentSnapshot, type Query, type QuerySnapshot } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import type { MovementRecord } from '../../types/movement/movement.type';
 import { extractDayCountFromText, extractPureMemberName } from '../../utils/movement.utils';
@@ -12,6 +12,8 @@ import { submitMovementImport } from '../../utils/movement/movement.import-job';
 import { nearestYearDate, rangeEndDate, toIsoDate } from '../../utils/movement/movement.year';
 import { movementSaveQueue } from '../../utils/movement/movement.save-runner';
 import { sheetCellToStatus } from '../../utils/movement/movement.sheet-cell';
+import { movementsFrom, schedulesFrom } from '../../utils/freshness/data-window';
+import { recentMovements, recentSchedules } from '../../utils/freshness/recent-queries';
 import { CONFIRM_TIMEOUT_MS, SHEET_SETTLE_MS, settleDelay, sheetVersionOf, type FreshnessStatus, type SheetVersion } from '../../utils/freshness/freshness';
 
 
@@ -216,39 +218,6 @@ export function useMovementSync(baseDate?: Date) {
             if (!snap.metadata.hasPendingWrites) confirmVersion(version);
         });
 
-        const waiting = new Set(['members', 'movements', 'schedules']);
-        const recordsTimer = setTimeout(() => setRecordsReady(true), CONFIRM_TIMEOUT_MS);
-        const watch = (name: string, apply: (snap: QuerySnapshot) => void) => {
-            let first = true;
-            return onSnapshot(collection(db, name), opts, (snap: QuerySnapshot) => {
-                // 내용이 바뀐 알림만 반영한다 (서버 확인 여부만 바뀐 알림은 방금 저장한 화면 값을 덮지 않게 건너뛴다)
-                if (first || snap.docChanges().length > 0) apply(snap);
-                first = false;
-                if (!snap.metadata.fromCache && waiting.delete(name) && waiting.size === 0) {
-                    clearTimeout(recordsTimer);
-                    setRecordsReady(true);
-                    setRecordsConfirmed(true);
-                }
-            });
-        };
-
-        const unsubMembers = watch('members', (snap) => {
-            const rows = snap.docs
-                .map(d => ({ id: d.id, ...d.data() }))
-                .filter((m: any) => m.role !== 'holdover');
-            setDbMembers(rows);
-        });
-
-        const unsubMovements = watch('movements', (snap) => {
-            const rows = snap.docs.map(d => ({ id: d.id, ...d.data() } as MovementRecord));
-            setMovements(rows);
-        });
-
-        const unsubSchedules = watch('schedules', (snap) => {
-            const rows = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-            setDutySchedules(rows);
-        });
-
         // 휴대폰에서 앱으로 돌아오면 시트가 그사이 바뀌었는지 서버에 바로 물어본다
         const onVisible = () => {
             if (document.visibilityState !== 'visible') return;
@@ -260,14 +229,62 @@ export function useMovementSync(baseDate?: Date) {
 
         return () => {
             clearTimeout(sheetTimer);
-            clearTimeout(recordsTimer);
             document.removeEventListener('visibilitychange', onVisible);
             unsub();
+        };
+    }, []);
+
+    // 출타 기록과 일정은 시트에 나오는 기간에 필요한 만큼만 구독한다 (개인 이력 창은 열 때 따로 읽는다)
+    const [openedOn] = useState(() => new Date());
+    const sheetStart = useMemo(() => {
+        const [m, d] = String(sheetWeeks[0]?.startDate || '').split('.').map(Number);
+        return m && d ? nearestYearDate(m, d, openedOn) : null;
+    }, [sheetWeeks, openedOn]);
+    const movementsSince = movementsFrom(openedOn, sheetStart);
+    const schedulesSince = schedulesFrom(openedOn, sheetStart);
+
+    useEffect(() => {
+        const opts = { includeMetadataChanges: true };
+        const waiting = new Set(['members', 'movements', 'schedules']);
+        const recordsTimer = setTimeout(() => setRecordsReady(true), CONFIRM_TIMEOUT_MS);
+        const watch = (name: string, q: Query, apply: (snap: QuerySnapshot) => void) => {
+            let first = true;
+            return onSnapshot(q, opts, (snap: QuerySnapshot) => {
+                // 내용이 바뀐 알림만 반영한다 (서버 확인 여부만 바뀐 알림은 방금 저장한 화면 값을 덮지 않게 건너뛴다)
+                if (first || snap.docChanges().length > 0) apply(snap);
+                first = false;
+                if (!snap.metadata.fromCache && waiting.delete(name) && waiting.size === 0) {
+                    clearTimeout(recordsTimer);
+                    setRecordsReady(true);
+                    setRecordsConfirmed(true);
+                }
+            });
+        };
+
+        const unsubMembers = watch('members', collection(db, 'members'), (snap) => {
+            const rows = snap.docs
+                .map(d => ({ id: d.id, ...d.data() }))
+                .filter((m: any) => m.role !== 'holdover');
+            setDbMembers(rows);
+        });
+
+        const unsubMovements = watch('movements', recentMovements(movementsSince), (snap) => {
+            const rows = snap.docs.map(d => ({ id: d.id, ...d.data() } as MovementRecord));
+            setMovements(rows);
+        });
+
+        const unsubSchedules = watch('schedules', recentSchedules(schedulesSince), (snap) => {
+            const rows = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+            setDutySchedules(rows);
+        });
+
+        return () => {
+            clearTimeout(recordsTimer);
             unsubMembers();
             unsubMovements();
             unsubSchedules();
         };
-    }, []);
+    }, [movementsSince, schedulesSince]);
 
     const lastLoadedTimestampRef = useRef<string>('0');
     const lastLoadedModeRef = useRef<'test' | 'prod'>('test');

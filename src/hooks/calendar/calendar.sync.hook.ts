@@ -1,9 +1,13 @@
 import { useState, useEffect } from 'react';
 import { collection, query, onSnapshot, doc } from 'firebase/firestore';
 import { db, auth } from '../../lib/firebase';
+import { watchConfirmed } from '../../utils/freshness/recent-queries';
 import type { CalendarEvent, CalendarMember, ScheduleTemplateDay } from '../../types/calendar/calendar.type';
 
 export function useCalendarSync() {
+    /** 일정과 인원의 첫 응답을 받았는지 */
+    const [loadedEvents, setLoadedEvents] = useState(false);
+    const [loadedMembers, setLoadedMembers] = useState(false);
     const [events, setEvents] = useState<CalendarEvent[]>([]);
     const [members, setMembers] = useState<CalendarMember[]>([]);
     const [ktaScheduleTemplate, setKtaScheduleTemplate] = useState<ScheduleTemplateDay[]>(
@@ -27,7 +31,8 @@ export function useCalendarSync() {
             if (user) {
                 // 1. Schedules
                 const qSchedules = query(collection(db, "schedules"));
-                unsubscribeSchedules = onSnapshot(qSchedules, (snapshot) => {
+                unsubscribeSchedules = watchConfirmed(qSchedules, (snapshot) => {
+                    setLoadedEvents(true);
                     const data = snapshot.docs
                         .map(doc => ({ id: doc.id, ...doc.data() } as any))
                         .filter(e => ['duty', 'kta', 'blc', 'holiday'].includes(e.type)) as CalendarEvent[];
@@ -36,7 +41,8 @@ export function useCalendarSync() {
 
                 // 2. Members (유급생은 캘린더/당직 기능에서 제외)
                 const qMembers = query(collection(db, 'members'));
-                unsubscribeMembers = onSnapshot(qMembers, (snapshot) => {
+                unsubscribeMembers = watchConfirmed(qMembers, (snapshot) => {
+                    setLoadedMembers(true);
                     const data = (snapshot.docs.map(doc => ({
                         id: doc.id,
                         ...doc.data()
@@ -121,6 +127,7 @@ export function useCalendarSync() {
     }, []);
 
     return {
+        loading: !loadedEvents || !loadedMembers,
         events,
         members,
         ktaScheduleTemplate,
