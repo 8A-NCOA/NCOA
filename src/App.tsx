@@ -1,4 +1,4 @@
-import { useState, useEffect, lazy, Suspense } from 'react';
+import { useState, useEffect, lazy, startTransition, Suspense } from 'react';
 import BottomNav from './components/BottomNav';
 import { MovementSaveStatus } from './components/movement/movement.save-status.component';
 import RollCallTab from './components/tabs/RollCallTab';
@@ -112,12 +112,15 @@ function App() {
       // 2. JS 다운로드가 끝나면 백그라운드(hidden)에 탭 컴포넌트들을 사전 마운트!
       // 이렇게 하면 캘린더/외특/인원 탭의 내부 훅(useMovementSync 구글 시트 요청 등)이
       // 사용자가 탭을 누르기 전에 백그라운드에서 데이터를 모두 다운로드해 둡니다.
-      setVisitedTabs(prev => {
-        const next = new Set(prev);
-        next.add('personnel');
-        next.add('calendar');
-        next.add('movement');
-        return next;
+      // (transition: 뒤에서 준비하는 동안 지금 보는 탭이 로딩 표시로 바뀌어 깜빡이지 않게 한다)
+      startTransition(() => {
+        setVisitedTabs(prev => {
+          const next = new Set(prev);
+          next.add('personnel');
+          next.add('calendar');
+          next.add('movement');
+          return next;
+        });
       });
 
       // 3. 최후순위: 핵심 탭 준비 후 여유 있게 PC 전용 당직 플래너 다운로드

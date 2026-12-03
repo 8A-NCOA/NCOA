@@ -2,6 +2,7 @@ import { onRequest } from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 import { corsHandler } from "../config/firebase.config";
 import { processRollCallData } from "../services/rollCall.service";
+import { ROLL_CALL_RULE_VERSION } from "../config/rollCall.config";
 
 export const getRollCallData = onRequest((req, res) => {
     return corsHandler(req, res, async () => {
@@ -18,6 +19,7 @@ export const getRollCallData = onRequest((req, res) => {
 
             return res.json({
                 status: "success",
+                ruleVersion: ROLL_CALL_RULE_VERSION,
                 data: responseData,
             });
         } catch (error: any) {
