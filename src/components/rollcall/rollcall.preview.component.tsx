@@ -1,13 +1,29 @@
 import { useState } from 'react';
 import { Copy, Check, FileText } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { FreshnessBadge, SkeletonLines } from '../freshness-badge.component';
+import type { FreshnessStatus } from '../../utils/freshness/freshness';
+
+const SKELETON_WIDTHS = ['45%', '70%', '60%', '85%', '40%', '75%', '55%'];
 
 interface RollCallPreviewProps {
     eveningReportText: string;
     morningReportText: string;
+    status: FreshnessStatus;
 }
 
-export function RollCallPreview({ eveningReportText, morningReportText }: RollCallPreviewProps) {
+export function RollCallPreview({ eveningReportText, morningReportText, status }: RollCallPreviewProps) {
+    // 보고할 내용이 아직 없으면 복사할 수 없다
+    const noData = status === 'loading' || status === 'error';
+    const renderText = (text: string) => {
+        if (status === 'loading') return <SkeletonLines widths={SKELETON_WIDTHS} className="bg-slate-700" />;
+        return (
+            <pre className="text-[13px] leading-relaxed text-slate-300 font-mono whitespace-pre-wrap break-all">
+                {status === 'error' ? '데이터를 불러오지 못했습니다. 인터넷 연결을 확인하고 새로고침을 눌러 주세요.' : text}
+            </pre>
+        );
+    };
+
     const [copiedType, setCopiedType] = useState<'evening' | 'morning' | null>(null);
 
     const handleCopy = async (text: string, type: 'evening' | 'morning') => {
@@ -49,6 +65,7 @@ export function RollCallPreview({ eveningReportText, morningReportText }: RollCa
     return (
         <div className="pt-8 space-y-6">
             <h2 className="text-2xl font-black text-gray-900 tracking-tight ml-1">점호 보고 문자 미리보기</h2>
+            <FreshnessBadge status={status} />
 
             {/* Evening Roll Call Preview */}
             <div className="rounded-3xl bg-slate-900 shadow-2xl border border-slate-800 relative flex flex-col">
@@ -64,8 +81,9 @@ export function RollCallPreview({ eveningReportText, morningReportText }: RollCa
 
                     <button
                         onClick={() => handleCopy(eveningReportText, 'evening')}
+                        disabled={noData}
                         className={cn(
-                            "flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition-all active:scale-95",
+                            "flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition-all active:scale-95 disabled:opacity-40 disabled:pointer-events-none",
                             copiedType === 'evening'
                                 ? "bg-green-500/20 text-green-400 border border-green-500/30"
                                 : "bg-blue-600/20 hover:bg-blue-600/30 text-blue-400 border border-blue-500/30"
@@ -77,9 +95,7 @@ export function RollCallPreview({ eveningReportText, morningReportText }: RollCa
                 </div>
 
                 <div className="p-6 relative z-10">
-                    <pre className="text-[13px] leading-relaxed text-slate-300 font-mono whitespace-pre-wrap break-all">
-                        {eveningReportText}
-                    </pre>
+                    {renderText(eveningReportText)}
                 </div>
             </div>
 
@@ -97,8 +113,9 @@ export function RollCallPreview({ eveningReportText, morningReportText }: RollCa
 
                     <button
                         onClick={() => handleCopy(morningReportText, 'morning')}
+                        disabled={noData}
                         className={cn(
-                            "flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition-all active:scale-95",
+                            "flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition-all active:scale-95 disabled:opacity-40 disabled:pointer-events-none",
                             copiedType === 'morning'
                                 ? "bg-green-500/20 text-green-400 border border-green-500/30"
                                 : "bg-yellow-600/20 hover:bg-yellow-600/30 text-yellow-400 border border-yellow-500/30"
@@ -110,9 +127,7 @@ export function RollCallPreview({ eveningReportText, morningReportText }: RollCa
                 </div>
 
                 <div className="p-6 relative z-10">
-                    <pre className="text-[13px] leading-relaxed text-slate-300 font-mono whitespace-pre-wrap break-all">
-                        {morningReportText}
-                    </pre>
+                    {renderText(morningReportText)}
                 </div>
             </div>
         </div>

@@ -3,6 +3,7 @@ import { useMovementSync } from '../../hooks/movement/movement.sync.hook';
 import { MovementHeader } from '../movement/movement.header.component';
 import { MovementSheetView } from '../movement/movement.sheet-view.component';
 import { MovementExcelView } from '../movement/movement.excel-view.component';
+import { FreshnessBadge, SkeletonLines } from '../freshness-badge.component';
 import { MovementAmbiguousModal } from '../movement/movement.ambiguous-modal.component';
 
 interface MovementTabProps {
@@ -18,6 +19,7 @@ export default function MovementTab({ baseDate }: MovementTabProps) {
         viewMode,
         setViewMode,
         loading,
+        freshness,
         syncing,
         error,
         success,
@@ -45,11 +47,23 @@ export default function MovementTab({ baseDate }: MovementTabProps) {
                 handleFileUpload={viewMode === 'sheet' && !loading ? handleFileUpload : undefined}
             />
 
-            {loading && (
+            {loading && viewMode === 'excel' && (
                 <div className="flex items-center justify-center py-10">
                     <div className="w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full animate-spin" />
                 </div>
             )}
+
+            {loading && viewMode === 'sheet' && (
+                <div className="space-y-3">
+                    {[0, 1, 2, 3].map(i => (
+                        <div key={i} className="p-5 bg-white border border-gray-200 rounded-3xl">
+                            <SkeletonLines widths={['30%', '90%', '65%']} />
+                        </div>
+                    ))}
+                </div>
+            )}
+
+            {!loading && viewMode === 'sheet' && <FreshnessBadge status={freshness} />}
 
             {error && (
                 <div className="bg-red-50 border border-red-100 rounded-2xl p-4 flex items-center gap-3 text-red-600">

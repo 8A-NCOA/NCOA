@@ -46,7 +46,7 @@ export default function RollCallTab({
     removeCustomSchedule,
     toggleMember,
 }: RollCallTabProps) {
-    const { rollCallData: rawRollCallData, handleManualRefresh } = useRollCallSync(baseDate);
+    const { rollCallData, status, handleManualRefresh } = useRollCallSync(baseDate);
     const { members: allMembers } = useMembers();
 
     // baseDate 기준으로 전입일(joinDate)이 미래인 부대원 필터링 (없는 사람 취급) 및 호봉순(짬순) 정렬
@@ -58,7 +58,6 @@ export default function RollCallTab({
     // 점호 명단(휴가·외박·익일 외박 출발)은 서버가 시트 칸을 그대로 읽어 만든다.
     // 칸의 첫 항목이 그날 아침, 마지막 항목이 그날 밤 상태다 (예: '휴가복귀/외박출발' = 밤에 외박).
     // 여기서 이웃 칸이나 저장된 출타 기록으로 다시 짐작하지 않는다 — 내일 '외박출발'을 오늘 외박으로 잘못 넣은 원인이었다.
-    const rollCallData = rawRollCallData;
 
     const handleSortSchedules = () => {
         const sorted = scheduleText
@@ -151,11 +150,13 @@ export default function RollCallTab({
                 removeCustomSchedule={removeCustomSchedule}
                 baseDate={baseDate}
                 rollCallData={rollCallData}
+                isLoading={status === 'loading'}
             />
 
             <RollCallPreview 
                 eveningReportText={generateReport()} 
                 morningReportText={generateMorningReport()} 
+                status={status}
             />
         </div>
     );

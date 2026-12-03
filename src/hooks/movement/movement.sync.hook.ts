@@ -3,7 +3,7 @@ import { useState, useEffect, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import Papa from 'papaparse';
 import axios from 'axios';
-import { doc, onSnapshot, setDoc, serverTimestamp, collection, getDoc } from 'firebase/firestore';
+import { doc, onSnapshot, setDoc, serverTimestamp, collection, getDoc, getDocFromServer, type DocumentSnapshot, type QuerySnapshot } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import type { MovementRecord } from '../../types/movement/movement.type';
 import { extractDayCountFromText, extractPureMemberName } from '../../utils/movement.utils';
@@ -12,6 +12,7 @@ import { submitMovementImport } from '../../utils/movement/movement.import-job';
 import { nearestYearDate, rangeEndDate, toIsoDate } from '../../utils/movement/movement.year';
 import { movementSaveQueue } from '../../utils/movement/movement.save-runner';
 import { sheetCellToStatus } from '../../utils/movement/movement.sheet-cell';
+import { CONFIRM_TIMEOUT_MS, SHEET_SETTLE_MS, settleDelay, sheetVersionOf, type FreshnessStatus, type SheetVersion } from '../../utils/freshness/freshness';
 
 
 /** 이 기기에서 저장한 뒤 이 시간 안에 오는 시트 갱신 신호는 조용히 다시 읽는다 */
@@ -101,7 +102,12 @@ export function useMovementSync(baseDate?: Date) {
     const [currentWeekIndex, setCurrentWeekIndex] = useState(0);
     const [viewMode, setViewMode] = useState<'sheet' | 'excel'>('sheet');
 
-    const [loading, setLoading] = useState(false);
+    // 서버가 확인한 첫 표가 올 때까지 로딩으로 둔다
+    const [loading, setLoading] = useState(true);
+    const [freshness, setFreshness] = useState<FreshnessStatus>('loading');
+    /** 저장된 외특 기록·인원·캘린더를 서버가 확인했는지 (늦어지면 확인 없이 보여준다) */
+    const [recordsReady, setRecordsReady] = useState(false);
+    const [recordsConfirmed, setRecordsConfirmed] = useState(false);
     const [syncing, setSyncing] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [success, setSuccess] = useState<string | null>(null);
@@ -169,45 +175,93 @@ export function useMovementSync(baseDate?: Date) {
         }
     };
 
-    useEffect(() => {
-        const unsub = onSnapshot(doc(db, 'settings', 'spreadsheet'), (snap) => {
-            if (snap.exists()) {
-                const data = snap.data();
-                const currentMode = data.mode || 'test';
-                setSheetMode(currentMode);
+    /** 지금 화면의 표가 서버가 확인한 시트 수정 시각으로 읽은 것인지 */
+    const sheetConfirmedRef = useRef(false);
 
-                // 현재 모드에 알맞은 수정 시각(testUpdatedAt / prodUpdatedAt)을 추적, 없으면 전체 updatedAt 사용
-                const targetKey = currentMode === 'prod' ? 'prodUpdatedAt' : 'testUpdatedAt';
-                const lastUpdate = data[targetKey] || data.updatedAt;
-                if (lastUpdate) {
-                    setSheetUpdatedAt(lastUpdate.toMillis ? lastUpdate.toMillis().toString() : lastUpdate.toString());
-                } else {
-                    // DB에 타임스탬프가 없는 경우 임의의 시간으로 설정하여 무한 대기를 방지하고 최초 1회 로드 유도
-                    setSheetUpdatedAt(Date.now().toString());
-                }
-            } else {
-                setSheetMode('test');
+    useEffect(() => {
+        const opts = { includeMetadataChanges: true };
+        let cachedVersion: SheetVersion | null = null;
+        const applyVersion = (v: SheetVersion) => {
+            setSheetMode(v.mode);
+            // 시각 기록이 없으면 임의의 시간으로 두어 최초 1회는 읽게 한다
+            setSheetUpdatedAt(prev => v.updatedAt !== '0' ? v.updatedAt : prev !== '0' ? prev : Date.now().toString());
+        };
+        const confirmVersion = (v: SheetVersion) => {
+            sheetConfirmedRef.current = true;
+            clearTimeout(sheetTimer);
+            applyVersion(v);
+            // 같은 시각이면 다시 읽지 않으므로 '이전 데이터' 표시만 지운다
+            setFreshness(f => f === 'stale' && v.updatedAt === lastLoadedTimestampRef.current && !loadFailedRef.current ? 'fresh' : f);
+        };
+
+        // 기기에 저장된 수정 시각은 예전 것일 수 있으므로, 서버가 확인한 값이 올 때까지 기다린다
+        let sheetTimer: ReturnType<typeof setTimeout> | undefined;
+        const waitForServer = () => {
+            clearTimeout(sheetTimer);
+            sheetTimer = setTimeout(() => {
+                setFreshness('stale');
+                if (!sheetConfirmedRef.current && cachedVersion) applyVersion(cachedVersion);
+            }, CONFIRM_TIMEOUT_MS);
+        };
+        waitForServer();
+
+        const unsub = onSnapshot(doc(db, 'settings', 'spreadsheet'), opts, (snap: DocumentSnapshot) => {
+            const version = sheetVersionOf(snap.data());
+            if (snap.metadata.fromCache) {
+                if (snap.exists()) cachedVersion = version;
+                // 보는 중에 연결이 끊긴 경우: 잠깐이면 그대로 두고, 길어지면 '이전 데이터'로 표시
+                if (sheetConfirmedRef.current) waitForServer();
+                return;
             }
+            if (!snap.metadata.hasPendingWrites) confirmVersion(version);
         });
 
-        const unsubMembers = onSnapshot(collection(db, 'members'), (snap) => {
+        const waiting = new Set(['members', 'movements', 'schedules']);
+        const recordsTimer = setTimeout(() => setRecordsReady(true), CONFIRM_TIMEOUT_MS);
+        const watch = (name: string, apply: (snap: QuerySnapshot) => void) => {
+            let first = true;
+            return onSnapshot(collection(db, name), opts, (snap: QuerySnapshot) => {
+                // 내용이 바뀐 알림만 반영한다 (서버 확인 여부만 바뀐 알림은 방금 저장한 화면 값을 덮지 않게 건너뛴다)
+                if (first || snap.docChanges().length > 0) apply(snap);
+                first = false;
+                if (!snap.metadata.fromCache && waiting.delete(name) && waiting.size === 0) {
+                    clearTimeout(recordsTimer);
+                    setRecordsReady(true);
+                    setRecordsConfirmed(true);
+                }
+            });
+        };
+
+        const unsubMembers = watch('members', (snap) => {
             const rows = snap.docs
                 .map(d => ({ id: d.id, ...d.data() }))
                 .filter((m: any) => m.role !== 'holdover');
             setDbMembers(rows);
         });
 
-        const unsubMovements = onSnapshot(collection(db, 'movements'), (snap) => {
+        const unsubMovements = watch('movements', (snap) => {
             const rows = snap.docs.map(d => ({ id: d.id, ...d.data() } as MovementRecord));
             setMovements(rows);
         });
 
-        const unsubSchedules = onSnapshot(collection(db, 'schedules'), (snap) => {
+        const unsubSchedules = watch('schedules', (snap) => {
             const rows = snap.docs.map(d => ({ id: d.id, ...d.data() }));
             setDutySchedules(rows);
         });
 
+        // 휴대폰에서 앱으로 돌아오면 시트가 그사이 바뀌었는지 서버에 바로 물어본다
+        const onVisible = () => {
+            if (document.visibilityState !== 'visible') return;
+            getDocFromServer(doc(db, 'settings', 'spreadsheet'))
+                .then(snap => confirmVersion(sheetVersionOf(snap.data())))
+                .catch(() => { /* 연결되면 구독이 알려준다 */ });
+        };
+        document.addEventListener('visibilitychange', onVisible);
+
         return () => {
+            clearTimeout(sheetTimer);
+            clearTimeout(recordsTimer);
+            document.removeEventListener('visibilitychange', onVisible);
             unsub();
             unsubMembers();
             unsubMovements();
@@ -217,6 +271,10 @@ export function useMovementSync(baseDate?: Date) {
 
     const lastLoadedTimestampRef = useRef<string>('0');
     const lastLoadedModeRef = useRef<'test' | 'prod'>('test');
+    /** 마지막 읽기가 실패했는지 */
+    const loadFailedRef = useRef(false);
+    /** 지금 표를 읽은 때 서버 확인이 끝나 있었는지 */
+    const loadedConfirmedRef = useRef(false);
 
     useEffect(() => {
         if (sheetMode && sheetUpdatedAt !== '0') {
@@ -224,21 +282,23 @@ export function useMovementSync(baseDate?: Date) {
             const isModeChange = sheetMode !== lastLoadedModeRef.current;
             const isTimestampChange = !isInitialLoad && !isModeChange && sheetUpdatedAt !== lastLoadedTimestampRef.current;
 
-            // 시트 타임스탬프가 변경된 경우(편집 발생): 4초 디바운스 대기하여 연속 편집 신호 수집
-            // 초기 진입, 모드 전환인 경우: 즉시 로딩(0초)
-            const delay = isTimestampChange ? 4000 : 0;
-            // 방금 이 기기에서 저장해서 생긴 갱신이면 조용히(로딩 화면·주차 이동 없이) 다시 읽는다
-            const silent = isTimestampChange && (
+            // 보는 중에 시트가 바뀐 경우: 4초 기다려 연속 편집 신호를 모은다
+            // 처음 열 때(이전 데이터를 보다가 확인된 경우 포함)와 모드 전환: 방금 고친 시트일 때만 기다린다
+            const delay = isTimestampChange && loadedConfirmedRef.current ? SHEET_SETTLE_MS : settleDelay(sheetUpdatedAt, Date.now());
+            // 방금 이 기기에서 저장해서 생긴 갱신이면 화면이 이미 최신이므로 표시 없이 다시 읽는다
+            const ownSave = isTimestampChange && (
                 Date.now() < selfUpdateUntilRef.current
                 || movementSaveQueue.getState().jobs.length > 0
                 || Date.now() - movementSaveQueue.getState().lastCompletedAt < 30_000
             );
+            if (isTimestampChange && !ownSave) setFreshness('updating');
 
             const timer = setTimeout(() => {
-                // 시트가 갱신되어 다시 읽을 때는(다른 사람의 저장, 시트 직접 수정 등) 보고 있던 주차를 그대로 둔다
-                fetchSpreadsheet(sheetMode, sheetUpdatedAt, { silent, keepWeek: isTimestampChange });
+                // 시트가 갱신되어 다시 읽을 때는(다른 사람의 저장, 시트 직접 수정 등) 보던 화면과 주차를 그대로 둔다
+                fetchSpreadsheet(sheetMode, sheetUpdatedAt, { silent: isTimestampChange, keepWeek: isTimestampChange });
                 lastLoadedTimestampRef.current = sheetUpdatedAt;
                 lastLoadedModeRef.current = sheetMode;
+                loadedConfirmedRef.current = sheetConfirmedRef.current;
             }, delay);
 
             return () => clearTimeout(timer);
@@ -257,12 +317,25 @@ export function useMovementSync(baseDate?: Date) {
         }
     }, [sheetWeeks, currentWeekIndex]);
 
+    /** 가장 마지막에 시작한 읽기의 결과만 화면에 반영한다 */
+    const fetchSeqRef = useRef(0);
+
     const fetchSpreadsheet = async (mode: 'test' | 'prod', updatedAtStr?: string, options: { silent?: boolean; keepWeek?: boolean } = {}) => {
         // silent: 로딩 화면을 띄우지 않고, 보고 있던 주차를 유지한 채 데이터만 바꾼다
         const silent = !!options.silent && sheetWeeks.length > 0;
+        const seq = ++fetchSeqRef.current;
+        const isLatest = () => fetchSeqRef.current === seq;
+        // 다른 시트(운영/테스트)로 바꾸면 이전 시트의 표를 남겨 두지 않는다
+        if (!silent) {
+            setLoading(true);
+            setError(null);
+        }
         // 보고 있던 주차 유지: 조용한 갱신, 시트 갱신에 따른 다시 읽기, 그리고 이 탭 세션에서 보던 주차가 있을 때(처음 열 때 포함)
         const keepWeek = silent || !!options.keepWeek || !!activeWeekStartDateRef.current;
         const applyWeeks = (weeks: any[]) => {
+            if (!isLatest()) return;
+            loadFailedRef.current = false;
+            setFreshness(sheetConfirmedRef.current ? 'fresh' : 'stale');
             setSheetWeeks(weeks);
             const keep = keepWeek ? weeks.findIndex((w: any) => w.startDate === activeWeekStartDateRef.current) : -1;
             if (silent) {
@@ -316,11 +389,8 @@ export function useMovementSync(baseDate?: Date) {
             }
         }
 
-        // 캐시가 없거나, 구글 시트 변동으로 인해 새로운 updatedAt이 내려왔을 경우에만 새로 다운로드 (silent면 스피너 없이)
-        if (!silent) {
-            setLoading(true);
-            setError(null);
-        }
+        // 캐시가 없거나, 구글 시트 변동으로 인해 새로운 updatedAt이 내려왔을 경우에만 새로 다운로드
+        if (!isLatest()) return;
         try {
             const url = `${SPREADSHEET_URLS[mode]}&t=${Date.now()}`;
             const res = await axios.get(url);
@@ -470,7 +540,10 @@ export function useMovementSync(baseDate?: Date) {
             });
         } catch (e) {
             console.error("fetchSpreadsheet error:", e);
-            // 조용히 다시 읽다가 실패하면 지금 화면(이미 저장 내용 반영됨)을 그대로 둔다
+            if (!isLatest()) return;
+            loadFailedRef.current = true;
+            setFreshness(silent ? 'stale' : 'error');
+            // 조용히 다시 읽다가 실패하면 지금 화면을 '이전 데이터' 표시와 함께 그대로 둔다
             if (!silent) setError('스프레드시트 데이터를 불러오는 중 오류가 발생했습니다.');
             setLoading(false);
         }
@@ -1241,7 +1314,8 @@ export function useMovementSync(baseDate?: Date) {
         setCurrentWeekIndex,
         viewMode,
         setViewMode,
-        loading,
+        loading: loading || (viewMode === 'sheet' && !recordsReady),
+        freshness: (freshness === 'fresh' && !recordsConfirmed ? 'stale' : freshness) as FreshnessStatus,
         syncing,
         error,
         success,

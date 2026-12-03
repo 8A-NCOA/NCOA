@@ -3,6 +3,7 @@ import { UserPlus, ChevronUp } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import type { Member } from '../../types/member/member.type';
 import type { SheetEvent } from '../../types/rollcall/rollcall.type';
+import { SkeletonLines } from '../freshness-badge.component';
 import { RollCallMemberButton } from './rollcall.member-button.component';
 
 const HOLDOVER_PT_CATEGORY = '유급생 PT';
@@ -16,6 +17,8 @@ interface RollCallScheduleListProps {
     removeCustomSchedule: (name: string) => void;
     baseDate: Date;
     rollCallData: any;
+    /** 내일 출타·당직을 아직 몰라 인원 버튼 표시가 틀릴 수 있는 동안 */
+    isLoading?: boolean;
 }
 
 export function RollCallScheduleList({
@@ -26,7 +29,8 @@ export function RollCallScheduleList({
     addCustomSchedule,
     removeCustomSchedule,
     baseDate,
-    rollCallData
+    rollCallData,
+    isLoading
 }: RollCallScheduleListProps) {
     const [newScheduleName, setNewScheduleName] = useState('');
     const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({});
@@ -100,7 +104,12 @@ export function RollCallScheduleList({
             <div className="flex justify-between items-end pr-1">
                 <label className={labelBase}>4. 익일 일정 참여 인원</label>
             </div>
-            <div className="flex flex-col gap-4">
+            {isLoading && (
+                <div className="p-5 bg-white border border-gray-200 rounded-3xl shadow-sm">
+                    <SkeletonLines widths={['30%', '90%', '75%', '85%']} />
+                </div>
+            )}
+            <div className={cn("flex flex-col gap-4", isLoading && "hidden")}>
                 {Object.keys(scheduleParticipants).map(category => {
                     // 유급생 PT: 유급생만 표시 (유급생이 없으면 카드 자체를 숨김)
                     if (category === HOLDOVER_PT_CATEGORY) {
